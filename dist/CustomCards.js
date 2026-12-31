@@ -1,11 +1,11 @@
 /*
  * CustomCards for Home Assistant
  *
- * Climate Popup Card: a tile for one air conditioner. Tap it to open a pop-up with
- * buttons that work for a group of air conditioners, and below that the normal
- * controls of this one.
+ * Climate Card: buttons that work for a group of air conditioners, and below that the
+ * normal controls of one of them.
  */
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
+// Version 1.0.0 was a tile with a pop-up. The name stays, so that cards keep working
 const CARD = "climate-popup-card";
 
 const TARGET_TEMPERATURE = 1;
@@ -194,36 +194,21 @@ const nameOf = (hass, config) =>
   config.entity ||
   "Air conditioner";
 
-/* ---------- The pop-up ---------- */
+/* ---------- The card ---------- */
 
-const DIALOG_STYLE = `
-  dialog {
-    box-sizing: border-box; width: min(580px, 100vw - 32px); max-width: none;
-    max-height: calc(100dvh - 72px); padding: 0; border: 0; overflow: hidden;
-    border-radius: var(--ha-dialog-border-radius, 28px);
-    background: var(--ha-dialog-surface-background,
-      var(--mdc-theme-surface, var(--card-background-color, #fff)));
-    color: var(--primary-text-color);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-    font-family: var(--ha-font-family-body, Roboto, sans-serif);
+const CARD_STYLE = `
+  :host { display: block; }
+  ha-card {
+    display: flex; flex-direction: column; box-sizing: border-box; height: 100%;
+    padding: 20px 16px; overflow: hidden; color: var(--primary-text-color);
   }
-  dialog[open] { display: flex; flex-direction: column; animation: show 180ms ease-out; }
-  dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
-  dialog:focus { outline: none; }
-  @keyframes show { from { opacity: 0; transform: translateY(16px); } }
-  header { display: flex; align-items: center; gap: 4px; padding: 12px 12px 4px; flex: none; }
   h2 {
-    flex: 1; min-width: 0; margin: 0; font-size: 22px; line-height: 28px; font-weight: 400;
+    margin: 0 0 16px; font-size: 20px; line-height: 28px; font-weight: 400;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
   button:focus-visible { outline: 2px solid var(--primary-text-color); outline-offset: -2px; }
   button:disabled { opacity: 0.5; cursor: default; }
-  .close { flex: none; width: 48px; height: 48px; border-radius: 24px; }
-  .content {
-    display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain;
-    padding: 12px 24px max(24px, env(safe-area-inset-bottom));
-  }
   .shared {
     display: flex; flex-direction: column; gap: 12px; flex: none;
     width: 100%; max-width: 480px; margin: 0 auto 20px; padding-bottom: 20px;
@@ -269,48 +254,61 @@ const DIALOG_STYLE = `
   .auto[aria-checked="true"] .track::after { margin-inline-start: 18px; }
   more-info-climate { flex: none; }
   .problem { padding: 24px 0; text-align: center; color: var(--secondary-text-color); }
-  @media (max-width: 599px) {
-    dialog {
-      width: 100vw; margin: auto 0 0; max-height: calc(100dvh - 48px);
-      border-end-start-radius: 0; border-end-end-radius: 0;
-    }
-  }
   @media (prefers-reduced-motion: reduce) {
-    dialog[open] { animation: none; }
     .bar button, .track, .track::after { transition: none; }
   }
 `;
 
 const Base = globalThis.HTMLElement ?? class {};
 
-class ClimatePopupDialog extends Base {
-  /** Called by Home Assistant, which also gives us `hass` from then on. */
-  async showDialog({ config, hass }) {
-    this._config = config;
-    this._hass ??= hass;
-    // The first time, we are only added to the page right after this call
-    await Promise.resolve();
-    if (this._dialog?.open) return;
-    this._build();
-    this._dialog.showModal();
-    this._dialog.focus();
-    this._update();
-    this._addControls();
+/** Home Assistant only loads its controls when they are needed. */
+const loadControls = async () => {
+  const helpers = await window.loadCardHelpers();
+  helpers.importMoreInfoControl("climate");
+  await Promise.race([
+    customElements.whenDefined("more-info-climate"),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 10000)),
+  ]);
+  return document.createElement("more-info-climate");
+};
+
+class ClimateCard extends Base {
+  static getConfigElement() {
+    return document.createElement(`${CARD}-editor`);
   }
 
-  /** Also called by Home Assistant, for the back button. */
-  closeDialog() {
-    if (this._dialog?.open) this._dialog.close();
-    return true;
+  static getStubConfig(hass) {
+    const entity = Object.keys(hass.states).find((id) => id.startsWith("climate."));
+    return {
+      entity: entity ?? "",
+      buttons: [{ type: "power", icon: "mdi:power" }],
+    };
+  }
+
+  setConfig(config) {
+    if (config.entity && !config.entity.startsWith("climate.")) {
+      throw new Error("Choose an air conditioner (a climate entity)");
+    }
+    if (config.buttons && !Array.isArray(config.buttons)) {
+      throw new Error("The buttons must be a list");
+    }
+    this._config = config;
+    // Draw it again with the new settings. The controls themselves are kept
+    this._card = this._problem = undefined;
+    this._update();
   }
 
   set hass(hass) {
     this._hass = hass;
-    if (this._dialog?.open) this._update();
+    this._update();
   }
 
-  get hass() {
-    return this._hass;
+  getCardSize() {
+    return 11;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: "auto", min_columns: 6 };
   }
 
   /** Run something, and show the message of Home Assistant if it fails. */
@@ -325,33 +323,12 @@ class ClimatePopupDialog extends Base {
   _build() {
     const config = this._config;
     const root = this.shadowRoot ?? this.attachShadow({ mode: "open" });
-    const dialog = (this._dialog = make("dialog"));
-    dialog.tabIndex = -1;
-    dialog.setAttribute("aria-labelledby", "title");
-    dialog.addEventListener("close", () => {
-      this._controls = undefined;
-      dialog.remove();
-      fire(this, "dialog-closed", { dialog: this.localName });
-    });
-    dialog.addEventListener("click", (ev) => {
-      // Only the area around the pop-up is the dialog element itself
-      if (ev.target === dialog) dialog.close();
-    });
-
-    const header = make("header");
-    const close = make("button", "close");
-    close.setAttribute("aria-label", "Close");
-    close.append(makeIcon("mdi:close"));
-    close.addEventListener("click", () => dialog.close());
-    const title = make("h2", "", nameOf(this._hass, config));
-    title.id = "title";
-    header.append(close, title);
-
-    this._content = make("div", "content");
+    this._card = make("ha-card");
+    this._title = config.show_name === false ? undefined : make("h2");
+    if (this._title) this._card.append(this._title);
     const shared = (this._shared = make("div", "shared"));
-    this._content.append(shared);
-    dialog.append(header, this._content);
-    root.replaceChildren(make("style", "", DIALOG_STYLE), dialog);
+    this._card.append(shared);
+    root.replaceChildren(make("style", "", CARD_STYLE), this._card);
 
     this._values = [];
     const readings = make("div", "readings");
@@ -426,26 +403,24 @@ class ClimatePopupDialog extends Base {
 
   /** Below the line: the controls Home Assistant itself has for this one. */
   async _addControls() {
-    const dialog = this._dialog;
+    this._controls ??= loadControls();
+    const card = this._card;
     let controls;
     try {
-      const helpers = await window.loadCardHelpers();
-      helpers.importMoreInfoControl("climate");
-      await Promise.race([
-        customElements.whenDefined("more-info-climate"),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 10000)),
-      ]);
-      controls = document.createElement("more-info-climate");
+      controls = await this._controls;
     } catch (err) {
       console.warn(`${CARD}: the normal controls could not be loaded`, err);
+      this._controls = undefined; // try again next time
       controls = make("div", "problem", "The controls could not be loaded");
     }
-    // It can be closed, or even opened again, in the meantime
-    if (this._dialog !== dialog || !dialog.open) return;
-    this._controls = controls;
+    // The settings can be changed in the meantime
+    if (this._card !== card) return;
+    this._climate = controls;
     this._update();
-    this._content.append(controls);
+    card.append(controls);
+    if (controls.extrasHidden || controls.className === "problem") return;
     // The More Info Extras integration adds the same buttons to these controls
+    controls.extrasHidden = true;
     await controls.updateComplete;
     controls.shadowRoot?.append(make("style", "", ".extras { display: none !important; }"));
   }
@@ -453,14 +428,20 @@ class ClimatePopupDialog extends Base {
   _update() {
     const hass = this._hass;
     const config = this._config;
+    if (!hass || !config) return;
+    if (!this._card) {
+      this._build();
+      this._addControls();
+    }
+    if (this._title) setText(this._title, nameOf(hass, config));
     const climate = hass.states[config.entity];
     const group = online(hass, config);
     const accent =
       colorOf(climate) ??
       colorOf(group.find(isOn)) ??
       "var(--state-climate-heat-color, #ff8100)";
-    if (this._dialog.style.getPropertyValue("--accent") !== accent) {
-      this._dialog.style.setProperty("--accent", accent);
+    if (this._card.style.getPropertyValue("--accent") !== accent) {
+      this._card.style.setProperty("--accent", accent);
     }
 
     for (const [value, entity] of this._values) {
@@ -500,129 +481,23 @@ class ClimatePopupDialog extends Base {
       );
     }
 
-    if (this._controls && this._controls.localName === "more-info-climate") {
-      this._controls.hass = hass;
-      this._controls.stateObj = climate;
+    if (this._climate?.localName === "more-info-climate") {
+      this._climate.hass = hass;
+      this._climate.stateObj = climate;
     }
-  }
-}
-
-/* ---------- The tile ---------- */
-
-const CARD_STYLE = `
-  :host { display: block; height: 100%; }
-  ha-card { height: 100%; box-sizing: border-box; overflow: hidden; }
-  button {
-    display: flex; align-items: center; gap: 10px; box-sizing: border-box;
-    width: 100%; height: 100%; min-height: 56px; padding: 10px; border: 0;
-    background: transparent; color: var(--primary-text-color); font: inherit;
-    text-align: start; cursor: pointer; border-radius: inherit;
-  }
-  button:hover { background: rgba(139, 145, 151, 0.08); }
-  button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
-  .icon {
-    position: relative; flex: none; display: grid; place-items: center;
-    width: 36px; height: 36px; border-radius: 18px; overflow: hidden;
-    color: var(--color); --mdc-icon-size: 24px;
-  }
-  .icon::before {
-    content: ""; position: absolute; inset: 0; background: var(--color); opacity: 0.2;
-  }
-  .icon ha-icon { position: relative; display: flex; }
-  .text { flex: 1; min-width: 0; }
-  .text span {
-    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    letter-spacing: 0.1px;
-  }
-  .name { font-size: 14px; line-height: 20px; font-weight: 500; }
-  .state { font-size: 12px; line-height: 16px; }
-`;
-
-class ClimatePopupCard extends Base {
-  static getConfigElement() {
-    return document.createElement(`${CARD}-editor`);
-  }
-
-  static getStubConfig(hass) {
-    const entity = Object.keys(hass.states).find((id) => id.startsWith("climate."));
-    return {
-      entity: entity ?? "",
-      buttons: [{ type: "power", icon: "mdi:power" }],
-    };
-  }
-
-  setConfig(config) {
-    if (config.entity && !config.entity.startsWith("climate.")) {
-      throw new Error("Choose an air conditioner (a climate entity)");
+    const problem = !config.entity
+      ? "Choose an air conditioner in the settings of this card"
+      : climate
+        ? ""
+        : `${config.entity} was not found`;
+    if (problem && !this._problem) {
+      this._problem = make("div", "problem");
+      this._shared.after(this._problem);
     }
-    if (config.buttons && !Array.isArray(config.buttons)) {
-      throw new Error("The buttons must be a list");
+    if (this._problem) {
+      setText(this._problem, problem);
+      this._problem.hidden = !problem;
     }
-    this._config = config;
-    if (this._hass) this._update();
-  }
-
-  set hass(hass) {
-    this._hass = hass;
-    if (this._config) this._update();
-  }
-
-  getCardSize() {
-    return 1;
-  }
-
-  getGridOptions() {
-    return { columns: 6, rows: 1, min_columns: 4, min_rows: 1 };
-  }
-
-  _build() {
-    const root = this.attachShadow({ mode: "open" });
-    const card = make("ha-card");
-    const button = make("button");
-    button.setAttribute("aria-haspopup", "dialog");
-    button.addEventListener("click", () => this._open());
-    this._icon = makeIcon("mdi:air-conditioner");
-    const icon = make("span", "icon");
-    icon.append(this._icon);
-    this._name = make("span", "name");
-    this._state = make("span", "state");
-    const text = make("span", "text");
-    text.append(this._name, this._state);
-    button.append(icon, text);
-    card.append(button);
-    root.append(make("style", "", CARD_STYLE), card);
-    this._card = card;
-  }
-
-  _open() {
-    if (!this._hass.states[this._config.entity]) return;
-    fire(this, "show-dialog", {
-      dialogTag: `${CARD}-dialog`,
-      dialogImport: () => Promise.resolve(),
-      dialogParams: { config: this._config, hass: this._hass },
-    });
-  }
-
-  _update() {
-    if (!this._card) this._build();
-    const hass = this._hass;
-    const config = this._config;
-    const climate = hass.states[config.entity];
-    setText(this._name, nameOf(hass, config));
-    let state = config.entity ? formatState(hass, climate) : "Choose an air conditioner";
-    if (isOn(climate) && climate.attributes.temperature != null) {
-      const temperature =
-        hass.formatEntityAttributeValue?.(climate, "temperature") ??
-        climate.attributes.temperature;
-      state += `, ${temperature}`;
-    }
-    setText(this._state, state);
-    const icon = config.icon || climate?.attributes.icon || "mdi:air-conditioner";
-    if (this._icon.icon !== icon) this._icon.icon = icon;
-    this._card.style.setProperty(
-      "--color",
-      colorOf(climate) ?? "var(--state-inactive-color, #9e9e9e)"
-    );
   }
 }
 
@@ -631,7 +506,7 @@ class ClimatePopupCard extends Base {
 const LABELS = {
   entity: "Air conditioner in this card",
   name: "Name",
-  icon: "Icon",
+  show_name: "Show the name",
   entities: "Air conditioners for the shared buttons",
   energy: "Energy sensor",
   power: "Power sensor",
@@ -643,7 +518,7 @@ const HELP = {
   entities: "Without a choice, the buttons only work for the air conditioner above.",
   energy: "Shown as: Energy used today. Choose a sensor that starts at zero every day.",
   power: "Shown as: Power draw now.",
-  auto_off: "The pop-up gets a switch that turns this automation on and off.",
+  auto_off: "The card gets a switch that turns this automation on and off.",
   auto_off_text: "Optional. Without it, the name of the automation is shown.",
 };
 const BUTTON_LABELS = {
@@ -688,7 +563,7 @@ const readable = (value) => {
 const MAIN_SCHEMA = [
   { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
   { name: "name", selector: { text: {} } },
-  { name: "icon", selector: { icon: { placeholder: "mdi:air-conditioner" } } },
+  { name: "show_name", selector: { boolean: {} } },
   { name: "entities", selector: { entity: { domain: "climate", multiple: true } } },
   { name: "energy", selector: { entity: { domain: "sensor" } } },
   { name: "power", selector: { entity: { domain: "sensor" } } },
@@ -825,7 +700,7 @@ const loadForm = async () => {
   await customElements.whenDefined("ha-form");
 };
 
-class ClimatePopupEditor extends Base {
+class ClimateEditor extends Base {
   setConfig(config) {
     this._config = config;
     this._update();
@@ -871,6 +746,7 @@ class ClimatePopupEditor extends Base {
         const empty = config[name] == null || config[name] === "" || config[name].length === 0;
         if (empty && name !== "entity") delete config[name];
       }
+      if (config.show_name) delete config.show_name; // this is the default
       this._changed(config);
     });
     this._items = make("div");
@@ -957,7 +833,7 @@ class ClimatePopupEditor extends Base {
     const hass = this._hass;
     this._form.hass = hass;
     this._form.schema = MAIN_SCHEMA;
-    this._form.data = this._config;
+    this._form.data = { show_name: true, ...this._config };
 
     // Only draw the list again if it is a different list, so that typing in a
     // field is not interrupted
@@ -990,14 +866,13 @@ class ClimatePopupEditor extends Base {
 /* ---------- Tell Home Assistant ---------- */
 
 if (globalThis.customElements && !customElements.get(CARD)) {
-  customElements.define(`${CARD}-dialog`, ClimatePopupDialog);
-  customElements.define(`${CARD}-editor`, ClimatePopupEditor);
-  customElements.define(CARD, ClimatePopupCard);
+  customElements.define(`${CARD}-editor`, ClimateEditor);
+  customElements.define(CARD, ClimateCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: CARD,
-    name: "Climate Popup Card",
-    description: "An air conditioner, with a pop-up that has your own shared buttons",
+    name: "Climate Card",
+    description: "An air conditioner, with your own buttons for all of them together",
     preview: true,
     documentationURL: "https://github.com/LucoPh/CustomCards",
   });
