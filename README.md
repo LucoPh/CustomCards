@@ -5,16 +5,17 @@ My own dashboard cards. There is one card so far. Needs Home Assistant 2025.8 or
 ## Climate Card
 
 Your own shared buttons for several air conditioners, and below the line the normal
-controls of one of them. Put it on a dashboard, or in a pop-up card you already use.
+controls of one of them. The card is a tile that opens all of this in a pop-up, the way
+more-info does. You can also show everything directly in the card.
 
-<img src="images/climate-card.png" alt="The card. At the top: energy and power, a bar with the buttons on/off, 16 °C, 20 °C and Sleeping, and a switch to turn off automatically. Below a line: the normal controls of this air conditioner" width="420">
+<img src="images/climate-card.png" alt="The pop-up. At the top: energy and power, a bar with the buttons on/off, 16 °C, 20 °C and Sleeping, and a switch to turn off automatically. Below a line: the normal controls of this air conditioner" width="420">
 
 Everything is set up in the card editor, and everything except the air conditioner is
 optional:
 
-- **Air conditioner in this card**: for the title and the controls below the line.
-- **Show the name**: turn this off if the name is already shown somewhere else, for
-  example as the title of a pop-up.
+- **Air conditioner in this card**: for the tile, the title and the controls below the
+  line.
+- **Show as**: a tile that opens a pop-up, or everything directly in the card.
 - **Air conditioners for the shared buttons**: the ones the buttons work for, for example
   all that share an outdoor unit.
 - **Energy and power sensor**.
