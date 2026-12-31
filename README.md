@@ -2,37 +2,46 @@
 
 My own dashboard cards. Needs Home Assistant 2025.8 or newer.
 
-- [Popup Card](#popup-card): a pop-up with cards of your choice, that anything on your
-  dashboard can open.
+- [Open pop-up](#open-pop-up): an extra choice for what happens when you tap a card. It
+  opens a pop-up with cards of your choice.
 - [Climate Card](#climate-card): an air conditioner, with your own buttons for several of
   them together.
 
-## Popup Card
+## Open pop-up
 
-More-info for everything: a pop-up with one or more cards you choose.
+More-info, but with your own cards.
 
-1. Add a **Popup Card** to your dashboard. Give it a title, for example `My AC`, and choose
-   the cards to show in it. You only see this card while you edit the dashboard.
-2. The editor shows its address, for example `#my-ac`. To choose another one, fill in
-   **Address**.
-3. Edit any other card on the same dashboard. Under **Interactions**, choose **Navigate**
-   and enter that address as the path (**Add custom path**).
+<img src="images/open-pop-up.png" alt="The settings of a tile card. In the menu for the tap behavior, Open pop-up is selected, between More info and Toggle" width="480">
+
+1. Edit a card and open **Interactions**.
+2. Choose **Open pop-up**, for example as **Tap behavior**.
+3. Pick a card. Its normal settings appear right there. With the plus you can add more
+   cards to the same pop-up.
 
 Good to know:
 
-- It works for everything that has the interaction *Navigate*: tap, hold, double tap, the
-  icon of a tile, badges and most custom cards.
-- The Popup Card can be on any view of the dashboard. A pop-up can also open another one.
-- While you edit the dashboard, tap *the preview* of the card in its editor to see the
-  pop-up.
-- A link such as `/my-dashboard/0#my-ac` opens the dashboard with the pop-up, for example
-  from a notification.
+- The pop-up is saved in the card you tap. If you copy that card, the pop-up goes along.
+- Cards that do not offer *More info* do not have this choice either, such as the markdown
+  card. Custom cards have it if they use the menu of Home Assistant.
+- Home Assistant has no official way to add a choice to this menu, so a new version can
+  break it. The card then opens the normal more-info, and your pop-up stays saved.
+
+In YAML:
+
+```yaml
+tap_action:
+  action: more-info
+  popup:
+    title: My AC # optional
+    cards:
+      - type: custom:climate-popup-card
+        entity: climate.living_room
+```
 
 ## Climate Card
 
 Your own shared buttons for several air conditioners, and below the line the normal
-controls of one of them. The card is a tile that opens all of this in a pop-up, the way
-more-info does. You can also show everything directly in the card.
+controls of one of them. It can also be a tile that opens all of this in a pop-up.
 
 <img src="images/climate-card.png" alt="The pop-up. At the top: energy and power, a bar with the buttons on/off, 16 °C, 20 °C and Sleeping, and a switch to turn off automatically. Below a line: the normal controls of this air conditioner" width="420">
 
@@ -41,7 +50,7 @@ optional:
 
 - **Air conditioner in this card**: for the tile, the title and the controls below the
   line.
-- **Show as**: a tile that opens a pop-up, or everything directly in the card.
+- **Show as**: everything directly in the card, or a tile that opens a pop-up.
 - **Air conditioners for the shared buttons**: the ones the buttons work for, for example
   all that share an outdoor unit.
 - **Energy and power sensor**.
@@ -66,14 +75,14 @@ With [HACS](https://hacs.xyz):
 1. In HACS, open the menu with the three dots and choose **Custom repositories**.
 2. Paste `https://github.com/LucoPh/CustomCards`, choose the type **Dashboard** and add it.
 3. Search for **CustomCards** in HACS, download it and refresh the page.
-4. Edit your dashboard, choose **Add card** and search for **Popup Card** or
-   **Climate Card**.
+4. Edit your dashboard, choose **Add card** and search for **Climate Card**, or
+   edit a card and choose **Open pop-up**.
 
 Without HACS: copy `dist/CustomCards.js` to `/config/www/`, and add
 `/local/CustomCards.js` as a **JavaScript module** under **Settings > Dashboards >
 Resources**.
 
-In YAML, the types are `custom:popup-card` and `custom:climate-popup-card`.
+In YAML, the type of the card is `custom:climate-popup-card`.
 
 ## Development
 

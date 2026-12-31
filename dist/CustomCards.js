@@ -2,15 +2,15 @@
  * CustomCards for Home Assistant
  *
  * Climate Card: buttons that work for a group of air conditioners, and below that the
- * normal controls of one of them. It is a tile that opens all of this in a pop-up, or
- * shows it directly.
+ * normal controls of one of them. It can also be a tile that opens all of this in a
+ * pop-up.
  *
- * Popup Card: a pop-up with cards of your choice. It is not visible on the dashboard.
- * Anything there can open it, with the interaction "Navigate" and its address.
+ * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
+ * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const CARD = "climate-popup-card";
-const POPUP = "popup-card";
+const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
 
 const TARGET_TEMPERATURE = 1;
@@ -595,8 +595,7 @@ class PopupDialog extends Base {
 
 /* ---------- The card ---------- */
 
-/** Older cards do not have this setting. They open the pop-up. */
-const isPopup = (config) => config.display !== "card";
+const isPopup = (config) => config.display === "popup";
 
 const CARD_STYLE = `
   :host { display: block; height: 100%; }
@@ -786,8 +785,8 @@ const POWER = {
 };
 
 const DISPLAY = {
-  popup: "Tile that opens a pop-up",
   card: "Everything directly in the card",
+  popup: "Tile that opens a pop-up",
 };
 
 const optionsOf = (labels) =>
@@ -991,7 +990,7 @@ class ClimateEditor extends Base {
       }
       // These are the defaults
       if (config.show_name) delete config.show_name;
-      if (isPopup(config)) delete config.display;
+      if (!isPopup(config)) delete config.display;
       this._changed(config);
     });
     this._items = make("div");
@@ -1081,7 +1080,7 @@ class ClimateEditor extends Base {
       this._schemaFor = isPopup(this._config);
       this._form.schema = mainSchema(this._config);
     }
-    this._form.data = { show_name: true, display: "popup", ...this._config };
+    this._form.data = { show_name: true, display: "card", ...this._config };
 
     // Only draw the list again if it is a different list, so that typing in a
     // field is not interrupted
@@ -1112,25 +1111,6 @@ class ClimateEditor extends Base {
 }
 
 /* ---------- A pop-up with cards of your choice ---------- */
-
-/** The address without #, the way it is compared. */
-const addressOf = ({ address, title } = {}) =>
-  String(address || title || "")
-    .trim()
-    .toLowerCase()
-    .replace(/^#+/, "")
-    .replace(/\s+/g, "-");
-
-/** Find the pop-ups anywhere in the settings of a dashboard. */
-const findPopups = (config, found = new Map()) => {
-  if (!config || typeof config !== "object") return found;
-  if (config.type === `custom:${POPUP}`) {
-    const address = addressOf(config);
-    if (address && !found.has(address)) found.set(address, config);
-  }
-  Object.values(config).forEach((value) => findPopups(value, found));
-  return found;
-};
 
 /** The cards of a pop-up, one below the other. */
 class PopupContent extends Base {
@@ -1170,181 +1150,160 @@ class PopupContent extends Base {
   }
 }
 
-const openPopup = (node, hass, config) =>
-  showPopup(node, hass, config.title, () => {
-    const content = make(`${POPUP}-content`);
-    content.setCards(config.cards ?? []);
-    return content;
-  });
-
-/* Opening it from anywhere on the dashboard */
+/** The normal pop-up of Home Assistant has the name of the entity as its title too. */
+const openPopup = (hass, { title, cards }, entity) =>
+  showPopup(
+    getApp(),
+    hass,
+    title || hass.states[entity]?.attributes.friendly_name,
+    () => {
+      const content = make(`${POPUP}-content`);
+      content.setCards(cards ?? []);
+      return content;
+    }
+  );
 
 const getApp = () => document.querySelector("home-assistant");
-const known = new Map();
 
-/** The pop-ups of the dashboard that is open now, and remember them. */
-const loadPopups = async () => {
+/* Opening it. It is saved as the action "more-info" with something extra. So if this
+ * does not work anymore, the card opens the normal more-info. */
+
+/** The pop-up of a card for "tap", "hold" or "double_tap", if it has one. */
+const popupOf = (config, action) => {
+  const chosen = config?.[`${action}_action`];
+  return chosen?.action === "more-info" ? chosen.popup : undefined;
+};
+
+const openInstead = (ev, config, action) => {
+  const popup = popupOf(config, action);
   const hass = getApp()?.hass;
-  const path = window.location.pathname.split("/")[1];
-  if (hass?.panels?.[path]?.component_name !== "lovelace") return new Map();
-  try {
-    const config = await hass.callWS({
-      type: "lovelace/config",
-      url_path: path === "lovelace" ? null : path,
-      force: false,
+  if (!popup || !hass) return;
+  ev.stopImmediatePropagation();
+  openPopup(hass, popup, config[`${action}_action`].entity ?? config.entity);
+};
+
+/** A card asks Home Assistant to do its action. */
+const onHassAction = (ev) => openInstead(ev, ev.detail?.config, ev.detail?.action);
+
+/** Somebody taps or holds a card. Not all cards ask Home Assistant after this. */
+const onAction = (ev) => {
+  const path = ev.composedPath();
+  // The first one with settings is what was tapped, such as a row in a card
+  const index = path.findIndex((x) => isSettings(x._config) || isSettings(x.config));
+  if (index < 0) return;
+  // The icon of a tile has its own actions. The tile asks Home Assistant for those
+  if (path.slice(0, index).some((x) => x.localName === "ha-tile-icon")) return;
+  const element = path[index];
+  const config = isSettings(element._config) ? element._config : element.config;
+  openInstead(ev, config, ev.detail?.action);
+};
+const isSettings = (value) =>
+  Boolean(value) && typeof value === "object" && ("type" in value || "entity" in value);
+
+/* Choosing it. Home Assistant has no official way to add a choice to this menu, so it
+ * is added after Home Assistant has drawn it. */
+
+const CHOICE = "custom-cards-popup";
+const CHOICE_ICON =
+  "M4 8h11v11H4zM6 10v7h7v-7zM9 4h11v11h-3v-2h1V6h-7v1H9z";
+
+/** Find elements on the page, also inside other elements. */
+const findAll = (tag, root = document) =>
+  [...root.querySelectorAll("*")].flatMap((element) => [
+    ...(element.localName === tag ? [element] : []),
+    ...(element.shadowRoot ? findAll(tag, element.shadowRoot) : []),
+  ]);
+
+/** The settings of the dashboard, which the list of cards needs. */
+const findDashboard = (element) => {
+  for (let x = element; x; x = x.parentNode ?? x.host) {
+    if (x.lovelace?.views) return x.lovelace;
+    if (x.lovelace?.config?.views) return x.lovelace.config;
+  }
+  return { views: [] };
+};
+
+const extendMenu = (menu) => {
+  const select = menu.shadowRoot?.querySelector("ha-select");
+  if (!Array.isArray(select?.options)) return;
+  const popup = menu.config?.action === "more-info" ? menu.config.popup : undefined;
+  // Some cards do not accept more-info, and so not this either
+  if (menu.actions && !menu.actions.includes("more-info") && !popup) return;
+
+  if (!select.options.some(({ value }) => value === CHOICE)) {
+    const options = [...select.options];
+    const index = options.findIndex(({ value }) => value === "more-info");
+    const choice = { value: CHOICE, label: "Open pop-up" };
+    // Not in all versions of Home Assistant the choices have icons
+    if (options[index]?.iconPath) choice.iconPath = CHOICE_ICON;
+    options.splice(index + 1 || options.length, 0, choice);
+    select.options = options;
+  }
+  if (popup) select.value = CHOICE;
+  else if (select.value === CHOICE) select.value = menu.config?.action ?? "default";
+
+  if (!popup) {
+    menu.__popupEditor?.remove();
+    menu.__popupEditor = undefined;
+    return;
+  }
+  if (!menu.__popupEditor) {
+    const editor = (menu.__popupEditor = make(`${POPUP}-editor`));
+    editor.addEventListener("popup-changed", (ev) => {
+      ev.stopPropagation();
+      fire(menu, "value-changed", {
+        value: { ...menu.config, action: "more-info", popup: ev.detail.popup },
+      });
     });
-    known.set(path, findPopups(config));
-  } catch {
-    // A dashboard that Home Assistant makes by itself has no settings
-    known.set(path, new Map());
+    editor.lovelace = findDashboard(menu);
+    select.after(editor);
   }
-  return known.get(path);
+  menu.__popupEditor.hass = getApp()?.hass;
+  menu.__popupEditor.popup = popup;
 };
 
-const hashOf = (path) => {
-  const hash = String(path ?? "");
-  if (!hash.startsWith("#")) return "";
-  try {
-    return addressOf({ address: decodeURIComponent(hash) });
-  } catch {
-    return addressOf({ address: hash });
+const extendMenus = async () => {
+  await customElements.whenDefined("hui-action-editor");
+  const proto = customElements.get("hui-action-editor").prototype;
+  const { updated, _actionPicked: picked } = proto;
+  if (!picked) {
+    console.warn("CustomCards: Open pop-up could not be added to the menu");
+    return;
   }
-};
-
-const openAddress = async (address) => {
-  const config = (await loadPopups()).get(address);
-  const app = getApp();
-  if (config) openPopup(app, app.hass, config);
-};
-
-/** Before Home Assistant goes to an address. Then it does not have to. */
-const onNavigate = (ev) => {
-  const address = hashOf(ev.detail?.path);
-  if (!address || ev.defaultPrevented) return;
-  if (!known.get(window.location.pathname.split("/")[1])?.has(address)) return;
-  ev.preventDefault();
-  openAddress(address);
-};
-
-/** After it went to an address: in older versions, for a pop-up that was just
- *  added, and for a link to a pop-up. */
-const onLocation = async (ev) => {
-  const address = hashOf(window.location.hash);
-  if (!address) return;
-  const config = (await loadPopups()).get(address);
-  // Other cards use such addresses too
-  if (!config || hashOf(window.location.hash) !== address) return;
-  if (ev && !ev.detail?.replace) {
-    // Go back to the page itself, so that closing the pop-up ends there
-    await new Promise((resolve) => {
-      window.addEventListener("popstate", resolve, { once: true });
-      setTimeout(resolve, 500);
-      window.history.back();
-    });
-  } else {
-    const { pathname, search } = window.location;
-    window.history.replaceState(window.history.state, "", pathname + search);
-  }
-  const app = getApp();
-  openPopup(app, app.hass, config);
-};
-
-const listen = async () => {
-  window.addEventListener("hass-navigate", onNavigate);
-  window.addEventListener("location-changed", (ev) => {
-    if (window.location.hash) onLocation(ev);
-    else if (!known.has(window.location.pathname.split("/")[1])) loadPopups();
-  });
-  // When the page is opened, Home Assistant still has to connect
-  for (let i = 0; i < 100 && !getApp()?.hass?.panels; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  await loadPopups();
-  onLocation();
-};
-
-/* The card. On the dashboard it is only visible while you edit it */
-
-class PopupCard extends Base {
-  static getConfigElement() {
-    return document.createElement(`${POPUP}-editor`);
-  }
-
-  static getStubConfig() {
-    return { title: "Pop-up", cards: [] };
-  }
-
-  setConfig(config) {
-    if (config.cards && !Array.isArray(config.cards)) {
-      throw new Error("The cards must be a list");
+  proto._actionPicked = function (ev) {
+    const value = ev.detail?.value;
+    const hasPopup = Boolean(this.config?.popup);
+    if (value === CHOICE) {
+      ev.stopPropagation();
+      if (!hasPopup) {
+        fire(this, "value-changed", {
+          value: { action: "more-info", popup: { cards: [] } },
+        });
+      }
+    } else if (value === "more-info" && hasPopup) {
+      // For Home Assistant nothing changed, because it already was more-info
+      ev.stopPropagation();
+      fire(this, "value-changed", { value: { action: "more-info" } });
+    } else {
+      picked.call(this, ev);
     }
-    this._config = config;
-    this._update();
-  }
-
-  set hass(hass) {
-    this._hass = hass;
-  }
-
-  set preview(preview) {
-    if (this._preview === preview) return;
-    this._preview = preview;
-    this._update();
-    fire(this, "card-visibility-changed", { value: !this.hidden });
-  }
-
-  get preview() {
-    return this._preview;
-  }
-
-  getCardSize() {
-    return this._preview ? 1 : 0;
-  }
-
-  getGridOptions() {
-    return { columns: 6, rows: 1, min_columns: 4, min_rows: 1 };
-  }
-
-  _update() {
-    this.hidden = !this._preview;
-    if (this.hidden || !this._config) return;
-    if (!this._name) {
-      const card = make("ha-card");
-      const button = make("button");
-      button.addEventListener("click", () => openPopup(this, this._hass, this._config));
-      const icon = make("span", "icon");
-      icon.append(makeIcon("mdi:card-multiple-outline"));
-      this._name = make("span", "name");
-      this._text = make("span", "state");
-      const text = make("span", "text");
-      text.append(this._name, this._text);
-      button.append(icon, text);
-      card.append(button);
-      card.style.setProperty("--color", "var(--primary-color)");
-      this.attachShadow({ mode: "open" }).append(
-        make("style", "", `${CARD_STYLE} :host([hidden]) { display: none; }`),
-        card
-      );
+  };
+  proto.updated = function (...args) {
+    updated?.apply(this, args);
+    try {
+      extendMenu(this);
+    } catch (err) {
+      console.warn("CustomCards: Open pop-up could not be added to the menu", err);
     }
-    const address = addressOf(this._config);
-    setText(this._name, this._config.title || "Pop-up");
-    setText(this._text, address ? `Navigate to #${address}` : "Fill in an address");
-  }
-}
-
-const POPUP_LABELS = { title: "Title", address: "Address" };
-const POPUP_HELP = {
-  title: "Shown at the top of the pop-up.",
-  address: "Optional. Without it, the title is used.",
+  };
+  // A menu can already be drawn before we get here
+  findAll("hui-action-editor").forEach((menu) => menu.requestUpdate());
 };
-const POPUP_SCHEMA = [
-  { name: "title", selector: { text: {} } },
-  { name: "address", selector: { text: {} } },
-];
 
+/** The part of the menu below "Open pop-up". */
 class PopupEditor extends Base {
-  setConfig(config) {
-    this._config = config;
+  set popup(popup) {
+    this._popup = popup;
     this._update();
   }
 
@@ -1355,12 +1314,11 @@ class PopupEditor extends Base {
 
   set lovelace(lovelace) {
     this._lovelace = lovelace;
-    if (this._cards) this._cards.lovelace = lovelace;
   }
 
-  _changed(config) {
-    this._config = config;
-    fire(this, "config-changed", { config });
+  _changed(popup) {
+    this._popup = popup;
+    fire(this, "popup-changed", { popup });
     this._update();
   }
 
@@ -1374,46 +1332,41 @@ class PopupEditor extends Base {
     await loadForm();
 
     this._form = make("ha-form");
-    this._form.schema = POPUP_SCHEMA;
-    this._form.computeLabel = ({ name }) => POPUP_LABELS[name];
-    this._form.computeHelper = ({ name }) => POPUP_HELP[name];
+    this._form.schema = [{ name: "title", selector: { text: {} } }];
+    this._form.computeLabel = () => "Title of the pop-up";
+    this._form.computeHelper = () => "Optional. Without it, the name of the entity is used.";
     this._form.addEventListener("value-changed", (ev) => {
-      ev.stopPropagation();
-      const config = { ...this._config, ...ev.detail.value };
-      for (const { name } of POPUP_SCHEMA) if (!config[name]) delete config[name];
-      this._changed(config);
+      const { title } = ev.detail.value;
+      const { title: _, ...popup } = this._popup;
+      this._changed(title ? { title, ...popup } : popup);
     });
     this._cards.lovelace = this._lovelace;
     this._cards.addEventListener("config-changed", (ev) => {
-      ev.stopPropagation();
-      const old = this._config.cards ?? [];
       let { cards } = ev.detail.config;
-      if (cards.length > old.length) {
-        // In a pop-up, a new climate card should not be a tile for another one
-        cards = cards.map((card) =>
-          card.type === `custom:${CARD}` && !card.display && !old.includes(card)
-            ? { ...card, display: "card", show_name: false }
+      if (cards.length > (this._popup.cards ?? []).length) {
+        // The pop-up already has the name of a new climate card as its title
+        cards = cards.map((card, index) =>
+          card.type === `custom:${CARD}` && index === cards.length - 1
+            ? { show_name: false, ...card }
             : card
         );
       }
-      this._changed({ ...this._config, cards });
+      this._changed({ ...this._popup, cards });
     });
-    this._address = make("code");
-    const how = make("p");
-    how.append(
-      "To open it: edit any card on this dashboard, choose ",
-      make("b", "", "Navigate"),
-      " as its interaction, and fill in ",
-      this._address
-    );
+    const parts = make("div");
+    parts.append(this._form, make("h3", "", "Cards in the pop-up"), this._cards);
+    // What happens in here must not look like a change of the menu around it
+    for (const type of ["value-changed", "config-changed", "selected"]) {
+      parts.addEventListener(type, (ev) => ev.stopPropagation());
+    }
     this.attachShadow({ mode: "open" }).append(
-      make("style", "", `${EDITOR_STYLE} p { margin: 16px 0 0; } code { user-select: all;
-        padding: 2px 6px; border-radius: 6px; background: rgba(139, 145, 151, 0.2);
-        color: var(--primary-text-color); } p b { color: var(--primary-text-color); }`),
-      this._form,
-      how,
-      make("h3", "", "Cards in the pop-up"),
-      this._cards
+      make(
+        "style",
+        "",
+        `:host { display: block; margin-top: 8px; }
+        h3 { margin: 16px 0 0; font-size: 14px; line-height: 20px; font-weight: 500; }`
+      ),
+      parts
     );
     this._ready = true;
     this._update();
@@ -1423,18 +1376,17 @@ class PopupEditor extends Base {
   }
 
   _update() {
-    if (!this._config || !this._hass) return;
+    if (!this._popup || !this._hass) return;
     if (!this._ready) {
       if (!this._building) this._build();
       return;
     }
     this._form.hass = this._cards.hass = this._hass;
-    this._form.data = this._config;
-    const address = addressOf(this._config);
-    setText(this._address, address ? `#${address}` : "the address, after you fill it in");
-    const cards = this._config.cards ?? [];
-    if (this._shown !== cards) {
-      this._shown = cards;
+    this._form.data = { title: this._popup.title };
+    const cards = this._popup.cards ?? [];
+    const shown = JSON.stringify(cards);
+    if (this._shown !== shown) {
+      this._shown = shown;
       this._cards.setConfig({ type: "vertical-stack", cards });
     }
   }
@@ -1449,8 +1401,9 @@ if (globalThis.customElements && !customElements.get(CARD)) {
   customElements.define(CARD, ClimateCard);
   customElements.define(`${POPUP}-content`, PopupContent);
   customElements.define(`${POPUP}-editor`, PopupEditor);
-  customElements.define(POPUP, PopupCard);
-  listen();
+  window.addEventListener("action", onAction, true);
+  window.addEventListener("hass-action", onHassAction, true);
+  extendMenus();
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: CARD,
@@ -1459,12 +1412,6 @@ if (globalThis.customElements && !customElements.get(CARD)) {
     preview: true,
     documentationURL: "https://github.com/LucoPh/CustomCards",
   });
-  window.customCards.push({
-    type: POPUP,
-    name: "Popup Card",
-    description: "A pop-up with cards of your choice, that any card can open",
-    documentationURL: "https://github.com/LucoPh/CustomCards",
-  });
 }
 
-export { VERSION, activeButtons, addressOf, buttonSchema, cleanButton, describe, findPopups, press };
+export { VERSION, activeButtons, buttonSchema, cleanButton, describe, popupOf, press };

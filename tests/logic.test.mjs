@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   activeButtons,
-  addressOf,
   buttonSchema,
   cleanButton,
-  findPopups,
+  popupOf,
   press,
 } from "../dist/CustomCards.js";
 
@@ -130,15 +129,15 @@ test("changing the kind of button removes the old settings", () => {
   );
 });
 
-test("pop-ups are found anywhere on a dashboard, by address or title", () => {
-  const popup = (config) => ({ type: "custom:popup-card", cards: [], ...config });
+test("a pop-up is only opened for its own action", () => {
+  const popup = { cards: [{ type: "tile" }] };
   const config = {
-    views: [
-      { cards: [popup({ title: "Air Conditioner" }), { type: "tile" }] },
-      { sections: [{ cards: [{ type: "grid", cards: [popup({ address: "#AC" })] }] }] },
-      { cards: [popup({})] },
-    ],
+    tap_action: { action: "more-info", popup },
+    hold_action: { action: "more-info" },
+    double_tap_action: { action: "toggle", popup },
   };
-  assert.deepEqual([...findPopups(config).keys()], ["air-conditioner", "ac"]);
-  assert.equal(addressOf({ address: " #Living Room ", title: "x" }), "living-room");
+  assert.equal(popupOf(config, "tap"), popup);
+  assert.equal(popupOf(config, "hold"), undefined);
+  assert.equal(popupOf(config, "double_tap"), undefined);
+  assert.equal(popupOf(undefined, "tap"), undefined);
 });
