@@ -1,0 +1,1006 @@
+/*
+ * CustomCards for Home Assistant
+ *
+ * Climate Popup Card: a tile for one air conditioner. Tap it to open a pop-up with
+ * buttons that work for a group of air conditioners, and below that the normal
+ * controls of this one.
+ */
+const VERSION = "1.0.0";
+const CARD = "climate-popup-card";
+
+const TARGET_TEMPERATURE = 1;
+const TURN_OFF = 128;
+const TURN_ON = 256;
+
+// In this order: the mode first, because many air conditioners remember a
+// temperature and fan speed for each mode. A preset can change the others.
+const SERVICES = {
+  hvac_mode: "set_hvac_mode",
+  preset_mode: "set_preset_mode",
+  temperature: "set_temperature",
+  fan_mode: "set_fan_mode",
+  swing_mode: "set_swing_mode",
+  swing_horizontal_mode: "set_swing_horizontal_mode",
+};
+const SETTINGS = [
+  "hvac_mode",
+  "temperature",
+  "preset_mode",
+  "fan_mode",
+  "swing_mode",
+  "swing_horizontal_mode",
+];
+
+/* ---------- The air conditioners ---------- */
+
+const isOffline = (climate) =>
+  !climate || climate.state === "unavailable" || climate.state === "unknown";
+const isOn = (climate) => !isOffline(climate) && climate.state !== "off";
+
+/** The air conditioners the buttons work for. Without a choice, only this one. */
+const groupOf = (config) => (config.entities?.length ? config.entities : [config.entity]);
+const online = (hass, config) =>
+  groupOf(config)
+    .map((entity) => hass.states[entity])
+    .filter((climate) => !isOffline(climate));
+
+/** The settings of a button that are filled in. */
+const settingsOf = (button) =>
+  Object.fromEntries(
+    SETTINGS.filter((key) => button[key] != null && button[key] !== "").map((key) => [
+      key,
+      button[key],
+    ])
+  );
+
+/** Air conditioners in a group can be different, so not all have each setting. */
+const hasSetting = (key, value, { attributes }) =>
+  key === "temperature"
+    ? Boolean(attributes.supported_features & TARGET_TEMPERATURE)
+    : Boolean(attributes[`${key}s`]?.includes(value));
+
+/** Set one air conditioner. What it does not have is left out. */
+const setOne = async (hass, climate, settings) => {
+  const mode = settings.hvac_mode;
+  // Without the mode, the rest makes no sense
+  if (mode && !hasSetting("hvac_mode", mode, climate)) return;
+  for (const [key, service] of Object.entries(SERVICES)) {
+    if (!(key in settings) || !hasSetting(key, settings[key], climate)) continue;
+    await hass.callService("climate", service, {
+      entity_id: climate.entity_id,
+      [key]: settings[key],
+    });
+    // The rest does not matter, and could switch it on again
+    if (key === "hvac_mode" && mode === "off") return;
+  }
+};
+
+const switchOne = (hass, { entity_id, attributes }, on) => {
+  if (attributes.supported_features & (on ? TURN_ON : TURN_OFF)) {
+    return hass.callService("climate", on ? "turn_on" : "turn_off", { entity_id });
+  }
+  const hvac_mode = on ? attributes.hvac_modes.find((mode) => mode !== "off") : "off";
+  return hass.callService("climate", "set_hvac_mode", { entity_id, hvac_mode });
+};
+
+/** Do something for all of them. A problem with one does not stop the others. */
+const forAll = async (group, task) => {
+  const results = await Promise.allSettled(group.map(task));
+  const failed = results.find(({ status }) => status === "rejected");
+  if (failed) throw failed.reason;
+};
+
+/** Do what a button is for. Actions are done by Home Assistant itself. */
+const press = (hass, config, button) => {
+  const group = online(hass, config);
+  if (button.type === "set") {
+    const settings = settingsOf(button);
+    return forAll(group, (climate) => setOne(hass, climate, settings));
+  }
+  const on =
+    button.power === "on" || (button.power !== "off" && !group.some(isOn));
+  return forAll(
+    group.filter((climate) => isOn(climate) !== on),
+    (climate) => switchOne(hass, climate, on)
+  );
+};
+
+/** If an air conditioner is set the way a button does it. */
+const matches = (settings, climate) => {
+  // Off is off, whatever else is filled in
+  if (settings.hvac_mode === "off") return climate.state === "off";
+  // When it is off, it still remembers its temperature and fan speed
+  if (climate.state === "off") return false;
+  return Object.entries(settings).every(([key, value]) => {
+    if (!hasSetting(key, value, climate)) return true;
+    if (key === "hvac_mode") return climate.state === value;
+    const actual = climate.attributes[key];
+    return key === "temperature"
+      ? actual != null && Number(actual) === Number(value)
+      : actual === value;
+  });
+};
+
+/** The positions of the buttons to color. Of the buttons that set the air
+ *  conditioners, only the one that says the most about how they are all set. */
+const activeButtons = (hass, config) => {
+  const active = new Set();
+  const group = online(hass, config);
+  let best;
+  (config.buttons ?? []).forEach((button, index) => {
+    if (button.type !== "set") {
+      if (["on", "active"].includes(hass.states[button.color_entity]?.state)) {
+        active.add(index);
+      }
+      return;
+    }
+    const settings = settingsOf(button);
+    const entries = Object.entries(settings);
+    const affected = group.filter((climate) =>
+      settings.hvac_mode
+        ? hasSetting("hvac_mode", settings.hvac_mode, climate)
+        : entries.some(([key, value]) => hasSetting(key, value, climate))
+    );
+    if (
+      affected.length &&
+      affected.every((climate) => matches(settings, climate)) &&
+      entries.length > (best?.count ?? 0)
+    ) {
+      best = { index, count: entries.length };
+    }
+  });
+  if (best) active.add(best.index);
+  return active;
+};
+
+/** The color of an air conditioner that is on. */
+const colorOf = (climate) =>
+  isOn(climate)
+    ? `var(--state-climate-${climate.state}-color, var(--state-climate-heat-color, #ff8100))`
+    : undefined;
+
+/* ---------- Small helpers ---------- */
+
+const make = (tag, className, text) => {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  if (tag === "button") element.type = "button";
+  return element;
+};
+const makeIcon = (name) => {
+  const icon = make("ha-icon");
+  icon.icon = name;
+  return icon;
+};
+/** Only touch the page when something is different. */
+const setText = (element, text) => {
+  if (element.textContent !== text) element.textContent = text;
+};
+const setAttribute = (element, name, value) => {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+};
+const fire = (element, type, detail) =>
+  element.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail }));
+
+const formatState = (hass, state) => {
+  if (!state) return "Not found";
+  if (hass.formatEntityState) return hass.formatEntityState(state);
+  return `${state.state} ${state.attributes.unit_of_measurement ?? ""}`.trim();
+};
+const nameOf = (hass, config) =>
+  config.name ||
+  hass.states[config.entity]?.attributes.friendly_name ||
+  config.entity ||
+  "Air conditioner";
+
+/* ---------- The pop-up ---------- */
+
+const DIALOG_STYLE = `
+  dialog {
+    box-sizing: border-box; width: min(580px, 100vw - 32px); max-width: none;
+    max-height: calc(100dvh - 72px); padding: 0; border: 0; overflow: hidden;
+    border-radius: var(--ha-dialog-border-radius, 28px);
+    background: var(--ha-dialog-surface-background,
+      var(--mdc-theme-surface, var(--card-background-color, #fff)));
+    color: var(--primary-text-color);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    font-family: var(--ha-font-family-body, Roboto, sans-serif);
+  }
+  dialog[open] { display: flex; flex-direction: column; animation: show 180ms ease-out; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+  dialog:focus { outline: none; }
+  @keyframes show { from { opacity: 0; transform: translateY(16px); } }
+  header { display: flex; align-items: center; gap: 4px; padding: 12px 12px 4px; flex: none; }
+  h2 {
+    flex: 1; min-width: 0; margin: 0; font-size: 22px; line-height: 28px; font-weight: 400;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--primary-text-color); outline-offset: -2px; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .close { flex: none; width: 48px; height: 48px; border-radius: 24px; }
+  .content {
+    display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain;
+    padding: 12px 24px max(24px, env(safe-area-inset-bottom));
+  }
+  .shared {
+    display: flex; flex-direction: column; gap: 12px; flex: none;
+    width: 100%; max-width: 480px; margin: 0 auto 20px; padding-bottom: 20px;
+    border-bottom: 1px solid var(--divider-color);
+  }
+  .shared:empty { display: none; }
+  .readings { display: flex; margin-bottom: 4px; text-align: center; }
+  .readings > div { flex: 1; min-width: 0; }
+  .label { font-size: 14px; line-height: 20px; letter-spacing: 0.4px; opacity: 0.8; }
+  .value { font-size: 20px; line-height: 28px; font-weight: 500; }
+  .bar {
+    display: flex; align-items: center; gap: 4px; padding: 4px; overflow-x: auto;
+    scrollbar-width: none; border-radius: 28px; background: rgba(139, 145, 151, 0.1);
+  }
+  .bar button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    flex: 1 0 auto; height: 48px; min-width: 48px; padding: 0 16px; border-radius: 24px;
+    font-size: 14px; font-weight: 500; white-space: nowrap;
+    transition: background-color 180ms ease-in-out;
+  }
+  .bar button.small { flex: none; width: 56px; padding: 0; }
+  .bar button[aria-pressed="true"] { background: var(--accent); color: #1c1200; }
+  .line { flex: none; width: 1px; height: 40px; background: var(--divider-color); }
+  .auto {
+    display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 16px;
+    border-radius: 16px; background: rgba(139, 145, 151, 0.1); text-align: start;
+  }
+  .auto .text { flex: 1; min-width: 0; }
+  .auto b { display: block; font-size: 14px; line-height: 20px; font-weight: 500; }
+  .auto small {
+    display: block; font-size: 12px; line-height: 18px; color: var(--secondary-text-color);
+  }
+  .track {
+    flex: none; box-sizing: border-box; width: 44px; height: 26px; padding: 3px;
+    border-radius: 13px; background: var(--disabled-color, #6f6f6f);
+    transition: background-color 180ms ease-in-out;
+  }
+  .track::after {
+    content: ""; display: block; width: 20px; height: 20px; border-radius: 10px;
+    background: #fff; transition: margin 180ms ease-in-out;
+  }
+  .auto[aria-checked="true"] .track { background: var(--accent); }
+  .auto[aria-checked="true"] .track::after { margin-inline-start: 18px; }
+  more-info-climate { flex: none; }
+  .problem { padding: 24px 0; text-align: center; color: var(--secondary-text-color); }
+  @media (max-width: 599px) {
+    dialog {
+      width: 100vw; margin: auto 0 0; max-height: calc(100dvh - 48px);
+      border-end-start-radius: 0; border-end-end-radius: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    dialog[open] { animation: none; }
+    .bar button, .track, .track::after { transition: none; }
+  }
+`;
+
+const Base = globalThis.HTMLElement ?? class {};
+
+class ClimatePopupDialog extends Base {
+  /** Called by Home Assistant, which also gives us `hass` from then on. */
+  async showDialog({ config, hass }) {
+    this._config = config;
+    this._hass ??= hass;
+    // The first time, we are only added to the page right after this call
+    await Promise.resolve();
+    if (this._dialog?.open) return;
+    this._build();
+    this._dialog.showModal();
+    this._dialog.focus();
+    this._update();
+    this._addControls();
+  }
+
+  /** Also called by Home Assistant, for the back button. */
+  closeDialog() {
+    if (this._dialog?.open) this._dialog.close();
+    return true;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._dialog?.open) this._update();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  /** Run something, and show the message of Home Assistant if it fails. */
+  async _run(task) {
+    try {
+      await task();
+    } catch (err) {
+      fire(this, "hass-notification", { message: err?.message || "This did not work" });
+    }
+  }
+
+  _build() {
+    const config = this._config;
+    const root = this.shadowRoot ?? this.attachShadow({ mode: "open" });
+    const dialog = (this._dialog = make("dialog"));
+    dialog.tabIndex = -1;
+    dialog.setAttribute("aria-labelledby", "title");
+    dialog.addEventListener("close", () => {
+      this._controls = undefined;
+      dialog.remove();
+      fire(this, "dialog-closed", { dialog: this.localName });
+    });
+    dialog.addEventListener("click", (ev) => {
+      // Only the area around the pop-up is the dialog element itself
+      if (ev.target === dialog) dialog.close();
+    });
+
+    const header = make("header");
+    const close = make("button", "close");
+    close.setAttribute("aria-label", "Close");
+    close.append(makeIcon("mdi:close"));
+    close.addEventListener("click", () => dialog.close());
+    const title = make("h2", "", nameOf(this._hass, config));
+    title.id = "title";
+    header.append(close, title);
+
+    this._content = make("div", "content");
+    const shared = (this._shared = make("div", "shared"));
+    this._content.append(shared);
+    dialog.append(header, this._content);
+    root.replaceChildren(make("style", "", DIALOG_STYLE), dialog);
+
+    this._values = [];
+    const readings = make("div", "readings");
+    for (const [label, entity] of [
+      ["Energy used today", config.energy],
+      ["Power draw now", config.power],
+    ]) {
+      if (!entity) continue;
+      const cell = make("div");
+      const value = make("div", "value");
+      cell.append(make("div", "label", label), value);
+      readings.append(cell);
+      this._values.push([value, entity]);
+    }
+    if (this._values.length) shared.append(readings);
+
+    const buttons = config.buttons ?? [];
+    this._buttons = buttons.map((config_, index) => this._makeButton(config_, index));
+    if (buttons.length) {
+      const bar = make("div", "bar");
+      bar.setAttribute("role", "group");
+      bar.append(...this._buttons);
+      // A first button with only an icon, such as on/off, stands apart
+      if (buttons.length > 1 && !buttons[0].name) {
+        this._buttons[0].after(make("div", "line"));
+      }
+      shared.append(bar);
+    }
+
+    this._auto = undefined;
+    if (config.auto_off) this._addAuto(config);
+  }
+
+  _makeButton(button, index) {
+    const element = make("button", button.name ? "" : "small");
+    if (button.icon || !button.name) {
+      element.append(makeIcon(button.icon || "mdi:gesture-tap-button"));
+    }
+    if (button.name) element.append(make("span", "", button.name));
+    element.addEventListener("click", () => {
+      if (button.type === "action") {
+        fire(this, "hass-action", {
+          config: { entity: this._config.entity, tap_action: button.tap_action },
+          action: "tap",
+        });
+        return;
+      }
+      this._run(() => press(this._hass, this._config, button));
+    });
+    element.dataset.index = index;
+    return element;
+  }
+
+  _addAuto({ auto_off }) {
+    const auto = (this._auto = make("button", "auto"));
+    auto.setAttribute("role", "switch");
+    const text = make("span", "text");
+    this._autoText = make("small");
+    text.append(make("b", "", "Turn off automatically"), this._autoText);
+    auto.append(makeIcon("mdi:timer-outline"), text, make("span", "track"));
+    auto.addEventListener("click", () =>
+      this._run(() =>
+        this._hass.callService(
+          auto_off.split(".")[0],
+          this._hass.states[auto_off]?.state === "on" ? "turn_off" : "turn_on",
+          { entity_id: auto_off }
+        )
+      )
+    );
+    this._shared.append(auto);
+  }
+
+  /** Below the line: the controls Home Assistant itself has for this one. */
+  async _addControls() {
+    const dialog = this._dialog;
+    let controls;
+    try {
+      const helpers = await window.loadCardHelpers();
+      helpers.importMoreInfoControl("climate");
+      await Promise.race([
+        customElements.whenDefined("more-info-climate"),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 10000)),
+      ]);
+      controls = document.createElement("more-info-climate");
+    } catch (err) {
+      console.warn(`${CARD}: the normal controls could not be loaded`, err);
+      controls = make("div", "problem", "The controls could not be loaded");
+    }
+    // It can be closed, or even opened again, in the meantime
+    if (this._dialog !== dialog || !dialog.open) return;
+    this._controls = controls;
+    this._update();
+    this._content.append(controls);
+    // The More Info Extras integration adds the same buttons to these controls
+    await controls.updateComplete;
+    controls.shadowRoot?.append(make("style", "", ".extras { display: none !important; }"));
+  }
+
+  _update() {
+    const hass = this._hass;
+    const config = this._config;
+    const climate = hass.states[config.entity];
+    const group = online(hass, config);
+    const accent =
+      colorOf(climate) ??
+      colorOf(group.find(isOn)) ??
+      "var(--state-climate-heat-color, #ff8100)";
+    if (this._dialog.style.getPropertyValue("--accent") !== accent) {
+      this._dialog.style.setProperty("--accent", accent);
+    }
+
+    for (const [value, entity] of this._values) {
+      setText(value, formatState(hass, hass.states[entity]));
+    }
+
+    const active = activeButtons(hass, config);
+    this._buttons.forEach((element, index) => {
+      const button = config.buttons[index];
+      element.disabled = button.type !== "action" && !group.length;
+      setAttribute(element, "aria-pressed", String(active.has(index)));
+      if (!button.name) {
+        const turnsOn =
+          button.power === "on" || (button.power !== "off" && !group.some(isOn));
+        const label =
+          button.type === "power" || !button.type
+            ? `Turn ${groupOf(config).length > 1 ? "all " : ""}${turnsOn ? "on" : "off"}`
+            : `Button ${index + 1}`;
+        setAttribute(element, "aria-label", label);
+      }
+    });
+
+    if (this._auto) {
+      const auto = hass.states[config.auto_off];
+      const enabled = auto?.state === "on";
+      this._auto.disabled = isOffline(auto);
+      setAttribute(this._auto, "aria-checked", String(enabled));
+      const disabledText =
+        groupOf(config).length > 1
+          ? "They stay on until you turn them off"
+          : "Stays on until you turn it off";
+      const enabledText =
+        config.auto_off_text || auto?.attributes.friendly_name || config.auto_off;
+      setText(
+        this._autoText,
+        !auto ? `${config.auto_off} was not found` : enabled ? enabledText : disabledText
+      );
+    }
+
+    if (this._controls && this._controls.localName === "more-info-climate") {
+      this._controls.hass = hass;
+      this._controls.stateObj = climate;
+    }
+  }
+}
+
+/* ---------- The tile ---------- */
+
+const CARD_STYLE = `
+  :host { display: block; height: 100%; }
+  ha-card { height: 100%; box-sizing: border-box; overflow: hidden; }
+  button {
+    display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+    width: 100%; height: 100%; min-height: 56px; padding: 10px; border: 0;
+    background: transparent; color: var(--primary-text-color); font: inherit;
+    text-align: start; cursor: pointer; border-radius: inherit;
+  }
+  button:hover { background: rgba(139, 145, 151, 0.08); }
+  button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .icon {
+    position: relative; flex: none; display: grid; place-items: center;
+    width: 36px; height: 36px; border-radius: 18px; overflow: hidden;
+    color: var(--color); --mdc-icon-size: 24px;
+  }
+  .icon::before {
+    content: ""; position: absolute; inset: 0; background: var(--color); opacity: 0.2;
+  }
+  .icon ha-icon { position: relative; display: flex; }
+  .text { flex: 1; min-width: 0; }
+  .text span {
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    letter-spacing: 0.1px;
+  }
+  .name { font-size: 14px; line-height: 20px; font-weight: 500; }
+  .state { font-size: 12px; line-height: 16px; }
+`;
+
+class ClimatePopupCard extends Base {
+  static getConfigElement() {
+    return document.createElement(`${CARD}-editor`);
+  }
+
+  static getStubConfig(hass) {
+    const entity = Object.keys(hass.states).find((id) => id.startsWith("climate."));
+    return {
+      entity: entity ?? "",
+      buttons: [{ type: "power", icon: "mdi:power" }],
+    };
+  }
+
+  setConfig(config) {
+    if (config.entity && !config.entity.startsWith("climate.")) {
+      throw new Error("Choose an air conditioner (a climate entity)");
+    }
+    if (config.buttons && !Array.isArray(config.buttons)) {
+      throw new Error("The buttons must be a list");
+    }
+    this._config = config;
+    if (this._hass) this._update();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._config) this._update();
+  }
+
+  getCardSize() {
+    return 1;
+  }
+
+  getGridOptions() {
+    return { columns: 6, rows: 1, min_columns: 4, min_rows: 1 };
+  }
+
+  _build() {
+    const root = this.attachShadow({ mode: "open" });
+    const card = make("ha-card");
+    const button = make("button");
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", () => this._open());
+    this._icon = makeIcon("mdi:air-conditioner");
+    const icon = make("span", "icon");
+    icon.append(this._icon);
+    this._name = make("span", "name");
+    this._state = make("span", "state");
+    const text = make("span", "text");
+    text.append(this._name, this._state);
+    button.append(icon, text);
+    card.append(button);
+    root.append(make("style", "", CARD_STYLE), card);
+    this._card = card;
+  }
+
+  _open() {
+    if (!this._hass.states[this._config.entity]) return;
+    fire(this, "show-dialog", {
+      dialogTag: `${CARD}-dialog`,
+      dialogImport: () => Promise.resolve(),
+      dialogParams: { config: this._config, hass: this._hass },
+    });
+  }
+
+  _update() {
+    if (!this._card) this._build();
+    const hass = this._hass;
+    const config = this._config;
+    const climate = hass.states[config.entity];
+    setText(this._name, nameOf(hass, config));
+    let state = config.entity ? formatState(hass, climate) : "Choose an air conditioner";
+    if (isOn(climate) && climate.attributes.temperature != null) {
+      const temperature =
+        hass.formatEntityAttributeValue?.(climate, "temperature") ??
+        climate.attributes.temperature;
+      state += `, ${temperature}`;
+    }
+    setText(this._state, state);
+    const icon = config.icon || climate?.attributes.icon || "mdi:air-conditioner";
+    if (this._icon.icon !== icon) this._icon.icon = icon;
+    this._card.style.setProperty(
+      "--color",
+      colorOf(climate) ?? "var(--state-inactive-color, #9e9e9e)"
+    );
+  }
+}
+
+/* ---------- The settings ---------- */
+
+const LABELS = {
+  entity: "Air conditioner in this card",
+  name: "Name",
+  icon: "Icon",
+  entities: "Air conditioners for the shared buttons",
+  energy: "Energy sensor",
+  power: "Power sensor",
+  auto_off: "Automation for turning off automatically",
+  auto_off_text: "Text below that switch",
+};
+const HELP = {
+  name: "Optional. Without it, the name of the air conditioner is used.",
+  entities: "Without a choice, the buttons only work for the air conditioner above.",
+  energy: "Shown as: Energy used today. Choose a sensor that starts at zero every day.",
+  power: "Shown as: Power draw now.",
+  auto_off: "The pop-up gets a switch that turns this automation on and off.",
+  auto_off_text: "Optional. Without it, the name of the automation is shown.",
+};
+const BUTTON_LABELS = {
+  name: "Text on the button",
+  icon: "Icon",
+  type: "When you tap it",
+  power: "Turn on or off",
+  hvac_mode: "Mode",
+  temperature: "Temperature",
+  preset_mode: "Preset",
+  fan_mode: "Fan mode",
+  swing_mode: "Swing mode",
+  swing_horizontal_mode: "Horizontal swing mode",
+  tap_action: "Action",
+  color_entity: "Color the button while this is on",
+};
+const BUTTON_HELP = {
+  name: "Not needed if you choose an icon.",
+  hvac_mode: "Fill this in if the button should also turn them on.",
+  color_entity: "Optional. Without it, the button is never colored.",
+};
+const TYPES = {
+  power: "Turn all on or off",
+  set: "Set all air conditioners",
+  action: "Run an action",
+};
+const POWER = {
+  toggle: "Off if at least one is on, otherwise on",
+  off: "Always turn off",
+  on: "Always turn on",
+};
+
+const optionsOf = (labels) =>
+  Object.entries(labels).map(([value, label]) => ({ value, label }));
+const select = (options) => ({ select: { mode: "dropdown", options } });
+/** Write a value such as fan_only the way people do. */
+const readable = (value) => {
+  const text = String(value).replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+const MAIN_SCHEMA = [
+  { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
+  { name: "name", selector: { text: {} } },
+  { name: "icon", selector: { icon: { placeholder: "mdi:air-conditioner" } } },
+  { name: "entities", selector: { entity: { domain: "climate", multiple: true } } },
+  { name: "energy", selector: { entity: { domain: "sensor" } } },
+  { name: "power", selector: { entity: { domain: "sensor" } } },
+  {
+    name: "auto_off",
+    selector: { entity: { domain: ["automation", "input_boolean", "switch"] } },
+  },
+  { name: "auto_off_text", selector: { text: {} } },
+];
+
+/** The fields for everything at least one of the air conditioners can do. */
+const settingFields = (hass, config, button) => {
+  const known = groupOf(config)
+    .map((entity) => hass.states[entity]?.attributes)
+    .filter(Boolean);
+  return SETTINGS.flatMap((name) => {
+    if (name === "temperature") {
+      const able = known.filter((a) => a.supported_features & TARGET_TEMPERATURE);
+      if (!able.length && button.temperature == null) return [];
+      const of = (key, fallback) => able.map((a) => a[key] ?? fallback);
+      return {
+        name,
+        selector: {
+          number: {
+            // Only temperatures that all of them accept
+            min: Math.max(...of("min_temp", 7), able.length ? -Infinity : 7),
+            max: Math.min(...of("max_temp", 95), able.length ? Infinity : 95),
+            step: Math.max(...of("target_temp_step", 0.5), 0.1),
+            mode: "box",
+            unit_of_measurement: hass.config.unit_system.temperature,
+          },
+        },
+      };
+    }
+    const values = [...new Set(known.flatMap((a) => a[`${name}s`] ?? []))];
+    // Keep a value that is not in the list, for example while it is offline
+    if (button[name] && !values.includes(button[name])) values.push(button[name]);
+    if (!values.length) return [];
+    const options = values.map((value) => ({ value, label: readable(value) }));
+    return { name, selector: select(options) };
+  });
+};
+
+const buttonSchema = (hass, config, button) => {
+  const color = {
+    name: "color_entity",
+    selector: {
+      entity: {
+        domain: ["automation", "binary_sensor", "input_boolean", "schedule", "switch", "timer"],
+      },
+    },
+  };
+  const fields = {
+    power: [{ name: "power", selector: select(optionsOf(POWER)) }, color],
+    set: settingFields(hass, config, button),
+    action: [{ name: "tap_action", selector: { ui_action: { default_action: "none" } } }, color],
+  };
+  return [
+    { name: "name", selector: { text: {} } },
+    { name: "icon", selector: { icon: {} } },
+    { name: "type", required: true, selector: select(optionsOf(TYPES)) },
+    ...fields[button.type ?? "power"],
+  ];
+};
+
+/** Remove empty values, and what belongs to another kind of button. */
+const cleanButton = (button) => {
+  const keys = {
+    power: ["power", "color_entity"],
+    set: SETTINGS,
+    action: ["tap_action", "color_entity"],
+  }[button.type ?? "power"];
+  return Object.fromEntries(
+    ["type", "name", "icon", ...keys]
+      .filter((key) => button[key] != null && button[key] !== "")
+      .map((key) => [key, button[key]])
+  );
+};
+
+const describe = (hass, button) => {
+  if (button.type === "set") {
+    const values = Object.entries(settingsOf(button)).map(([key, value]) =>
+      key === "temperature"
+        ? `${value} ${hass.config.unit_system.temperature}`
+        : key === "hvac_mode"
+          ? readable(value)
+          : `${BUTTON_LABELS[key].toLowerCase()} ${readable(value).toLowerCase()}`
+    );
+    return values.length ? `Sets all: ${values.join(", ")}` : "Nothing filled in yet";
+  }
+  if (button.type === "action") {
+    const action = button.tap_action;
+    if (!action || action.action === "none") return "No action chosen yet";
+    return `Runs ${action.perform_action ?? action.service ?? readable(action.action)}`;
+  }
+  return { on: "Turns all on", off: "Turns all off" }[button.power] ?? "Turns all on or off";
+};
+
+const EDITOR_STYLE = `
+  h3 { margin: 24px 0 4px; font-size: 16px; line-height: 24px; font-weight: 500; }
+  p { margin: 0 0 12px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color); }
+  .item {
+    margin-bottom: 8px; border: 1px solid var(--divider-color); border-radius: 12px;
+    overflow: hidden;
+  }
+  .row { display: flex; align-items: center; }
+  button {
+    border: 0; background: transparent; color: var(--primary-text-color); font: inherit;
+    cursor: pointer;
+  }
+  button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  button:disabled { opacity: 0.3; cursor: default; }
+  .open {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px;
+    padding: 8px 4px 8px 16px; text-align: start;
+  }
+  .open > span { min-width: 0; }
+  .open b, .open small {
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .open b { font-size: 14px; line-height: 20px; font-weight: 500; }
+  .open small { font-size: 12px; line-height: 18px; color: var(--secondary-text-color); }
+  .small { flex: none; width: 40px; height: 48px; padding: 0; }
+  .item ha-form { display: block; padding: 8px 16px 16px; }
+  .add { min-height: 48px; padding: 0 16px; color: var(--primary-color); font-weight: 500; }
+`;
+
+/** Home Assistant only loads its form when one of its own editors needs it. */
+const loadForm = async () => {
+  if (customElements.get("ha-form")) return;
+  const helpers = await window.loadCardHelpers();
+  const card = await helpers.createCardElement({ type: "entities", entities: [] });
+  await card.constructor.getConfigElement?.();
+  await customElements.whenDefined("ha-form");
+};
+
+class ClimatePopupEditor extends Base {
+  setConfig(config) {
+    this._config = config;
+    this._update();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._update();
+  }
+
+  get _list() {
+    return this._config.buttons ?? [];
+  }
+
+  _changed(config) {
+    this._config = config;
+    fire(this, "config-changed", { config });
+    this._update();
+  }
+
+  _setButtons(buttons) {
+    this._changed({ ...this._config, buttons });
+  }
+
+  _makeForm(labels, help, changed) {
+    const form = make("ha-form");
+    form.computeLabel = ({ name }) => labels[name];
+    form.computeHelper = ({ name }) => help[name];
+    form.addEventListener("value-changed", (ev) => {
+      ev.stopPropagation();
+      changed(ev.detail.value);
+    });
+    return form;
+  }
+
+  async _build() {
+    this._building = true;
+    await loadForm();
+    const root = this.attachShadow({ mode: "open" });
+    this._form = this._makeForm(LABELS, HELP, (value) => {
+      const config = { ...this._config, ...value };
+      for (const { name } of MAIN_SCHEMA) {
+        const empty = config[name] == null || config[name] === "" || config[name].length === 0;
+        if (empty && name !== "entity") delete config[name];
+      }
+      this._changed(config);
+    });
+    this._items = make("div");
+    const add = make("button", "add", "Add button");
+    add.addEventListener("click", () => {
+      this._opened = this._list.length;
+      this._setButtons([...this._list, { type: "set" }]);
+    });
+    root.append(
+      make("style", "", EDITOR_STYLE),
+      this._form,
+      make("h3", "", "Buttons"),
+      make("p", "", "They work for all air conditioners you chose for the shared buttons."),
+      this._items,
+      add
+    );
+    this._ready = true;
+    this._update();
+  }
+
+  _makeRow(index, count) {
+    const item = make("div", "item");
+    const row = make("div", "row");
+    const open = make("button", "open");
+    const title = make("b");
+    const text = make("small");
+    const words = make("span");
+    words.append(title, text);
+    const icon = makeIcon();
+    open.append(icon, words);
+    open.setAttribute("aria-expanded", String(this._opened === index));
+    open.addEventListener("click", () => {
+      this._opened = this._opened === index ? undefined : index;
+      this._update();
+    });
+    row.append(open);
+
+    const move = (to) => {
+      const buttons = [...this._list];
+      buttons.splice(to, 0, ...buttons.splice(index, 1));
+      if (this._opened === index) this._opened = to;
+      else if (this._opened === to) this._opened = index;
+      this._setButtons(buttons);
+    };
+    for (const [label, name, disabled, action] of [
+      ["Move up", "mdi:arrow-up", index === 0, () => move(index - 1)],
+      ["Move down", "mdi:arrow-down", index === count - 1, () => move(index + 1)],
+      [
+        "Delete",
+        "mdi:delete-outline",
+        false,
+        () => {
+          this._opened = undefined;
+          this._setButtons(this._list.filter((_, i) => i !== index));
+        },
+      ],
+    ]) {
+      const button = make("button", "small");
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      button.disabled = disabled;
+      button.append(makeIcon(name));
+      button.addEventListener("click", action);
+      row.append(button);
+    }
+    item.append(row);
+
+    let form;
+    if (this._opened === index) {
+      form = this._makeForm(BUTTON_LABELS, BUTTON_HELP, (value) =>
+        this._setButtons(this._list.map((b, i) => (i === index ? cleanButton(value) : b)))
+      );
+      item.append(form);
+    }
+    return { item, title, text, icon, form };
+  }
+
+  _update() {
+    if (!this._config || !this._hass) return;
+    if (!this._ready) {
+      if (!this._building) this._build();
+      return;
+    }
+    const hass = this._hass;
+    this._form.hass = hass;
+    this._form.schema = MAIN_SCHEMA;
+    this._form.data = this._config;
+
+    // Only draw the list again if it is a different list, so that typing in a
+    // field is not interrupted
+    const buttons = this._list;
+    const layout = `${buttons.length} ${this._opened}`;
+    if (this._layout !== layout) {
+      this._layout = layout;
+      this._rows = buttons.map((_, index) => this._makeRow(index, buttons.length));
+      this._items.replaceChildren(...this._rows.map(({ item }) => item));
+    }
+    this._rows.forEach(({ title, text, icon, form }, index) => {
+      const button = buttons[index];
+      const isPower = (button.type ?? "power") === "power";
+      setText(title, button.name || (isPower ? "On/off" : "Button without text"));
+      setText(text, describe(hass, button));
+      icon.icon = button.icon || "mdi:gesture-tap-button";
+      if (!form) return;
+      form.hass = hass;
+      const schema = buttonSchema(hass, this._config, button);
+      const key = JSON.stringify(schema);
+      if (form.schemaKey !== key) {
+        form.schemaKey = key;
+        form.schema = schema;
+      }
+      form.data = { type: "power", ...(isPower ? { power: "toggle" } : {}), ...button };
+    });
+  }
+}
+
+/* ---------- Tell Home Assistant ---------- */
+
+if (globalThis.customElements && !customElements.get(CARD)) {
+  customElements.define(`${CARD}-dialog`, ClimatePopupDialog);
+  customElements.define(`${CARD}-editor`, ClimatePopupEditor);
+  customElements.define(CARD, ClimatePopupCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: CARD,
+    name: "Climate Popup Card",
+    description: "An air conditioner, with a pop-up that has your own shared buttons",
+    preview: true,
+    documentationURL: "https://github.com/LucoPh/CustomCards",
+  });
+}
+
+export { VERSION, activeButtons, buttonSchema, cleanButton, describe, press };
