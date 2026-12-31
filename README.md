@@ -61,9 +61,12 @@ optional:
     otherwise on.
   - *Set all air conditioners*: mode, temperature, preset, fan and swing. Settings you
     leave empty are not changed, and an air conditioner that does not have a setting skips
-    it. The button is colored while all of them have these settings.
-  - *Run an action*, such as a scene or a script. Choose a switch or helper if the button
-    should be colored while that is on.
+    it.
+  - *Run an action*, such as a scene or a script.
+
+  For each button you choose its **color**, and **when it is colored**: when all have the
+  settings of the button, when at least one is on, when all are on, when all are off, when
+  an entity has a certain state, or never.
 
 For another air conditioner, duplicate the card and change **Air conditioner in this
 card**.

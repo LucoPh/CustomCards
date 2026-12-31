@@ -6,6 +6,7 @@ import {
   cleanButton,
   popupOf,
   press,
+  textOn,
 } from "../dist/CustomCards.js";
 
 const climate = (entity_id, state, attributes = {}) => ({
@@ -140,4 +141,51 @@ test("a pop-up is only opened for its own action", () => {
   assert.equal(popupOf(config, "hold"), undefined);
   assert.equal(popupOf(config, "double_tap"), undefined);
   assert.equal(popupOf(undefined, "tap"), undefined);
+});
+
+test("when a button is colored can be chosen", () => {
+  const active = (a, b, button, extra) => {
+    const { hass, config } = setup(climate(A, a), climate(B, b), [button], extra);
+    return activeButtons(hass, config).size === 1;
+  };
+  const power = (color_when, more) => ({ type: "power", color_when, ...more });
+  assert.deepEqual(
+    ["any_on", "all_on", "all_off", "never"].map((when) => [
+      active("heat", "off", power(when)),
+      active("heat", "cool", power(when)),
+      active("off", "off", power(when)),
+      active("unavailable", "unavailable", power(when)),
+    ]),
+    [
+      [true, true, false, false],
+      [false, true, false, false],
+      [false, false, true, false],
+      [false, false, false, false],
+    ]
+  );
+  const set = { type: "set", temperature: 20 };
+  assert.equal(active("heat", "heat", set), true);
+  assert.equal(active("heat", "heat", { ...set, color_when: "all_off" }), false);
+  const x = { "sensor.x": { state: "night" } };
+  const entity = { color_entity: "sensor.x" };
+  assert.equal(active("off", "off", power("entity", entity), x), false);
+  assert.equal(active("off", "off", power("entity", { ...entity, color_state: "night" }), x), true);
+  assert.equal(active("off", "off", { ...set, ...entity, color_when: "entity", color_state: ["a", "night"] }, x), true);
+});
+
+test("the settings for coloring stay clean", () => {
+  const entity = { color_entity: "switch.a", color_state: "off" };
+  assert.deepEqual(cleanButton({ type: "power", color_when: "never" }), { type: "power" });
+  assert.deepEqual(cleanButton({ type: "set", color_when: "match", ...entity, color: "red" }), {
+    type: "set",
+    color: "red",
+  });
+  assert.deepEqual(cleanButton({ type: "power", color_when: "match" }), { type: "power" });
+  assert.deepEqual(cleanButton({ type: "power", color_when: "entity", ...entity }), {
+    type: "power",
+    color_when: "entity",
+    ...entity,
+  });
+  assert.equal(textOn("rgb(20, 20, 120)"), "#ffffff");
+  assert.equal(textOn("rgb(255, 193, 7)"), "#1c1200");
 });

@@ -8,7 +8,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -126,17 +126,33 @@ const matches = (settings, climate) => {
   });
 };
 
-/** The positions of the buttons to color. Of the buttons that set the air
- *  conditioners, only the one that says the most about how they are all set. */
+/** When to color a button. Before version 1.5.0 there was only an entity. */
+const whenOf = (button) =>
+  button.color_when ??
+  (button.type === "set" ? "match" : button.color_entity ? "entity" : "never");
+
+const hasState = (hass, { color_entity, color_state }) => {
+  const state = hass.states[color_entity]?.state;
+  const wanted = [color_state ?? []].flat().map(String);
+  return (wanted.length ? wanted : ["on", "active"]).includes(state);
+};
+
+/** The positions of the buttons to color. Of the buttons that are colored by their
+ *  settings, only the one that says the most about how they are all set. */
 const activeButtons = (hass, config) => {
   const active = new Set();
   const group = online(hass, config);
   let best;
   (config.buttons ?? []).forEach((button, index) => {
-    if (button.type !== "set") {
-      if (["on", "active"].includes(hass.states[button.color_entity]?.state)) {
-        active.add(index);
-      }
+    const when = whenOf(button);
+    if (when !== "match") {
+      const isActive = {
+        any_on: () => group.some(isOn),
+        all_on: () => group.length > 0 && group.every(isOn),
+        all_off: () => group.length > 0 && !group.some(isOn),
+        entity: () => hasState(hass, button),
+      }[when]?.();
+      if (isActive) active.add(index);
       return;
     }
     const settings = settingsOf(button);
@@ -156,6 +172,21 @@ const activeButtons = (hass, config) => {
   });
   if (best) active.add(best.index);
   return active;
+};
+
+/** Home Assistant saves a color as a name, such as deep-purple, or as #6a1b9a. */
+const cssColor = (color) =>
+  /^[a-z-]+$/.test(color) ? `var(--${color}-color, ${color})` : color;
+
+/** Black or white, whichever is easier to read on a color such as rgb(1, 2, 3). */
+const textOn = (rgb) => {
+  const parts = rgb.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+  if (!parts || !rgb.startsWith("rgb")) return "#1c1200";
+  const [red, green, blue] = parts.map((x) =>
+    x / 255 <= 0.04045 ? x / 255 / 12.92 : ((x / 255 + 0.055) / 1.055) ** 2.4
+  );
+  const light = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  return light > 0.18 ? "#1c1200" : "#ffffff";
 };
 
 /** The color of an air conditioner that is on. */
@@ -232,7 +263,7 @@ const CONTENT_STYLE = `
     transition: background-color 180ms ease-in-out;
   }
   .bar button.small { flex: none; width: 56px; padding: 0; }
-  .bar button[aria-pressed="true"] { background: var(--accent); color: #1c1200; }
+  .bar button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent, #1c1200); }
   .line { flex: none; width: 1px; height: 40px; background: var(--divider-color); }
   .auto {
     display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 16px;
@@ -276,6 +307,10 @@ const loadControls = async () => {
 
 /** Everything the card is about. Used in the pop-up and in the card itself. */
 class ClimateContent extends Base {
+  connectedCallback() {
+    this._update();
+  }
+
   setConfig(config) {
     this._config = config;
     // Draw it again with the new settings. The controls themselves are kept
@@ -337,6 +372,22 @@ class ClimateContent extends Base {
 
     this._auto = undefined;
     if (config.auto_off) this._addAuto(config);
+  }
+
+  _colorButton(element, color) {
+    if (!element.probe) {
+      element.style.setProperty("--accent", cssColor(color));
+      element.probe = make("span");
+      element.probe.hidden = true;
+      element.probe.style.color = cssColor(color);
+      element.append(element.probe);
+    }
+    // The browser knows the real color, which can come from the theme. Look every
+    // time, as the theme can be loaded later or change
+    const text = textOn(getComputedStyle(element.probe).color);
+    if (element.style.getPropertyValue("--on-accent") !== text) {
+      element.style.setProperty("--on-accent", text);
+    }
   }
 
   _makeButton(button, index) {
@@ -430,6 +481,7 @@ class ClimateContent extends Base {
       const button = config.buttons[index];
       element.disabled = button.type !== "action" && !group.length;
       setAttribute(element, "aria-pressed", String(active.has(index)));
+      if (button.color && active.has(index)) this._colorButton(element, button.color);
       if (!button.name) {
         const turnsOn =
           button.power === "on" || (button.power !== "off" && !group.some(isOn));
@@ -766,17 +818,29 @@ const BUTTON_LABELS = {
   swing_mode: "Swing mode",
   swing_horizontal_mode: "Horizontal swing mode",
   tap_action: "Action",
-  color_entity: "Color the button while this is on",
+  color: "Color",
+  color_when: "When the button is colored",
+  color_entity: "Entity",
+  color_state: "State",
 };
 const BUTTON_HELP = {
   name: "Not needed if you choose an icon.",
   hvac_mode: "Fill this in if the button should also turn them on.",
-  color_entity: "Optional. Without it, the button is never colored.",
+  color: "Optional. Without it, the color of the mode, such as orange for heating.",
+  color_state: "Optional. Without it, the button is colored while the entity is on.",
 };
 const TYPES = {
   power: "Turn all on or off",
   set: "Set all air conditioners",
   action: "Run an action",
+};
+const WHEN = {
+  match: "When all have these settings",
+  any_on: "When at least one air conditioner is on",
+  all_on: "When all air conditioners are on",
+  all_off: "When all air conditioners are off",
+  entity: "When an entity has a certain state",
+  never: "Never",
 };
 const POWER = {
   toggle: "Off if at least one is on, otherwise on",
@@ -850,38 +914,56 @@ const settingFields = (hass, config, button) => {
 };
 
 const buttonSchema = (hass, config, button) => {
-  const color = {
-    name: "color_entity",
-    selector: {
-      entity: {
-        domain: ["automation", "binary_sensor", "input_boolean", "schedule", "switch", "timer"],
-      },
-    },
-  };
+  const type = button.type ?? "power";
+  const when = whenOf(button);
+  // Only a button that sets something can be compared with how they are set
+  const { match, ...others } = WHEN;
   const fields = {
-    power: [{ name: "power", selector: select(optionsOf(POWER)) }, color],
+    power: [{ name: "power", selector: select(optionsOf(POWER)) }],
     set: settingFields(hass, config, button),
-    action: [{ name: "tap_action", selector: { ui_action: { default_action: "none" } } }, color],
+    action: [{ name: "tap_action", selector: { ui_action: { default_action: "none" } } }],
   };
+  const entity = button.color_entity;
   return [
     { name: "name", selector: { text: {} } },
     { name: "icon", selector: { icon: {} } },
     { name: "type", required: true, selector: select(optionsOf(TYPES)) },
-    ...fields[button.type ?? "power"],
+    ...fields[type],
+    {
+      name: "color_when",
+      required: true,
+      selector: select(optionsOf(type === "set" ? WHEN : others)),
+    },
+    ...(when === "entity" ? [{ name: "color_entity", selector: { entity: {} } }] : []),
+    ...(when === "entity" && entity
+      ? [{ name: "color_state", selector: { state: { entity_id: entity } } }]
+      : []),
+    ...(when === "never" ? [] : [{ name: "color", selector: { ui_color: {} } }]),
   ];
 };
 
-/** Remove empty values, and what belongs to another kind of button. */
+/** Remove empty values, and what belongs to another choice. */
 const cleanButton = (button) => {
+  const type = button.type ?? "power";
+  const cleaned = { ...button };
+  const standard = type === "set" ? "match" : "never";
+  // This was chosen for another kind of button
+  if (type !== "set" && cleaned.color_when === "match") delete cleaned.color_when;
+  if (cleaned.color_when && cleaned.color_when !== "entity") {
+    delete cleaned.color_entity;
+    delete cleaned.color_state;
+  }
+  if (cleaned.color_when === standard) delete cleaned.color_when;
+  if (!cleaned.color_entity) delete cleaned.color_state;
   const keys = {
-    power: ["power", "color_entity"],
+    power: ["power"],
     set: SETTINGS,
-    action: ["tap_action", "color_entity"],
-  }[button.type ?? "power"];
+    action: ["tap_action"],
+  }[type];
   return Object.fromEntries(
-    ["type", "name", "icon", ...keys]
-      .filter((key) => button[key] != null && button[key] !== "")
-      .map((key) => [key, button[key]])
+    ["type", "name", "icon", ...keys, "color_when", "color_entity", "color_state", "color"]
+      .filter((key) => cleaned[key] != null && cleaned[key] !== "")
+      .map((key) => [key, cleaned[key]])
   );
 };
 
@@ -1097,6 +1179,7 @@ class ClimateEditor extends Base {
       setText(title, button.name || (isPower ? "On/off" : "Button without text"));
       setText(text, describe(hass, button));
       icon.icon = button.icon || "mdi:gesture-tap-button";
+      icon.style.color = button.color ? cssColor(button.color) : "";
       if (!form) return;
       form.hass = hass;
       const schema = buttonSchema(hass, this._config, button);
@@ -1105,7 +1188,12 @@ class ClimateEditor extends Base {
         form.schemaKey = key;
         form.schema = schema;
       }
-      form.data = { type: "power", ...(isPower ? { power: "toggle" } : {}), ...button };
+      form.data = {
+        type: "power",
+        ...(isPower ? { power: "toggle" } : {}),
+        color_when: whenOf(button),
+        ...button,
+      };
     });
   }
 }
@@ -1414,4 +1502,4 @@ if (globalThis.customElements && !customElements.get(CARD)) {
   });
 }
 
-export { VERSION, activeButtons, buttonSchema, cleanButton, describe, popupOf, press };
+export { VERSION, activeButtons, buttonSchema, cleanButton, describe, popupOf, press, textOn };
