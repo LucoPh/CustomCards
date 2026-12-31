@@ -4,9 +4,14 @@
  * Climate Card: buttons that work for a group of air conditioners, and below that the
  * normal controls of one of them. It is a tile that opens all of this in a pop-up, or
  * shows it directly.
+ *
+ * Popup Card: a pop-up with cards of your choice. It is not visible on the dashboard.
+ * Anything there can open it, with the interaction "Navigate" and its address.
  */
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const CARD = "climate-popup-card";
+const POPUP = "popup-card";
+const DIALOG = "custom-cards-dialog";
 
 const TARGET_TEMPERATURE = 1;
 const TURN_OFF = 128;
@@ -513,16 +518,25 @@ const DIALOG_STYLE = `
   @media (prefers-reduced-motion: reduce) { dialog[open] { animation: none; } }
 `;
 
-class ClimateDialog extends Base {
+/** Open a pop-up, the way Home Assistant opens its own. */
+const showPopup = (node, hass, title, create) =>
+  fire(node, "show-dialog", {
+    dialogTag: DIALOG,
+    dialogImport: () => Promise.resolve(),
+    dialogParams: { hass, title, create },
+  });
+
+class PopupDialog extends Base {
   /** Called by Home Assistant, which also gives us `hass` from then on. */
-  async showDialog({ config, hass }) {
-    this._config = config;
-    this._hass ??= hass;
+  async showDialog(params) {
+    this._hass ??= params.hass;
     // The first time, we are only added to the page right after this call
     await Promise.resolve();
-    if (this._dialog?.open) return;
-    this._build();
-    this._dialog.showModal();
+    // A card in a pop-up can open another one, which then takes its place
+    const isOpen = this._dialog?.open;
+    if (!isOpen) this._build();
+    this._fill(params);
+    if (!isOpen) this._dialog.showModal();
     this._dialog.focus();
   }
 
@@ -534,7 +548,7 @@ class ClimateDialog extends Base {
 
   set hass(hass) {
     this._hass = hass;
-    if (this._dialog?.open) this._content.hass = hass;
+    if (this._dialog?.open && this._content) this._content.hass = hass;
   }
 
   get hass() {
@@ -542,12 +556,14 @@ class ClimateDialog extends Base {
   }
 
   _build() {
-    const config = this._config;
     const root = this.shadowRoot ?? this.attachShadow({ mode: "open" });
     const dialog = (this._dialog = make("dialog"));
     dialog.tabIndex = -1;
     dialog.setAttribute("aria-labelledby", "title");
-    dialog.addEventListener("close", () => {
+    dialog.addEventListener("close", (ev) => {
+      // Not from something inside the pop-up
+      if (ev.target !== dialog) return;
+      this._content = undefined;
       dialog.remove();
       fire(this, "dialog-closed", { dialog: this.localName });
     });
@@ -555,24 +571,25 @@ class ClimateDialog extends Base {
       // Only the area around the pop-up is the dialog element itself
       if (ev.target === dialog) dialog.close();
     });
-
     const header = make("header");
     const close = make("button", "close");
     close.setAttribute("aria-label", "Close");
     close.append(makeIcon("mdi:close"));
     close.addEventListener("click", () => dialog.close());
-    const title = make("h2", "", nameOf(this._hass, config));
-    title.id = "title";
-    header.append(close, title);
-
-    this._content = make(`${CARD}-content`);
-    // The name is already in the header
-    this._content.setConfig({ ...config, show_name: false });
-    this._content.hass = this._hass;
-    const scroll = make("div", "scroll");
-    scroll.append(this._content);
-    dialog.append(header, scroll);
+    this._title = make("h2");
+    this._title.id = "title";
+    header.append(close, this._title);
+    this._scroll = make("div", "scroll");
+    dialog.append(header, this._scroll);
     root.replaceChildren(make("style", "", DIALOG_STYLE), dialog);
+  }
+
+  _fill({ title, create }) {
+    setText(this._title, title || "");
+    this._content = create();
+    this._content.hass = this._hass;
+    this._scroll.replaceChildren(this._content);
+    this._scroll.scrollTop = 0;
   }
 }
 
@@ -680,10 +697,12 @@ class ClimateCard extends Base {
 
   _open() {
     if (!this._hass.states[this._config.entity]) return;
-    fire(this, "show-dialog", {
-      dialogTag: `${CARD}-dialog`,
-      dialogImport: () => Promise.resolve(),
-      dialogParams: { config: this._config, hass: this._hass },
+    const config = this._config;
+    showPopup(this, this._hass, nameOf(this._hass, config), () => {
+      const content = make(`${CARD}-content`);
+      // The name is already in the header
+      content.setConfig({ ...config, show_name: false });
+      return content;
     });
   }
 
@@ -1092,13 +1111,346 @@ class ClimateEditor extends Base {
   }
 }
 
+/* ---------- A pop-up with cards of your choice ---------- */
+
+/** The address without #, the way it is compared. */
+const addressOf = ({ address, title } = {}) =>
+  String(address || title || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^#+/, "")
+    .replace(/\s+/g, "-");
+
+/** Find the pop-ups anywhere in the settings of a dashboard. */
+const findPopups = (config, found = new Map()) => {
+  if (!config || typeof config !== "object") return found;
+  if (config.type === `custom:${POPUP}`) {
+    const address = addressOf(config);
+    if (address && !found.has(address)) found.set(address, config);
+  }
+  Object.values(config).forEach((value) => findPopups(value, found));
+  return found;
+};
+
+/** The cards of a pop-up, one below the other. */
+class PopupContent extends Base {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+  }
+
+  async setCards(cards) {
+    // A single card fills the pop-up. More cards keep their own borders
+    const style = `
+      :host { display: block; }
+      ${
+        cards.length === 1
+          ? `:host {
+              margin: 0 -16px; --ha-card-background: transparent; --ha-card-border-width: 0;
+              --ha-card-box-shadow: none;
+            }`
+          : ""
+      }
+      p { padding: 24px 0; text-align: center; color: var(--secondary-text-color); }
+    `;
+    this.shadowRoot.replaceChildren(make("style", "", style));
+    if (!cards.length) {
+      this.shadowRoot.append(make("p", "", "There are no cards in this pop-up yet"));
+      return;
+    }
+    const helpers = await window.loadCardHelpers();
+    this._stack = helpers.createCardElement({ type: "vertical-stack", cards });
+    this._stack.hass = this._hass;
+    this.shadowRoot.append(this._stack);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._stack) this._stack.hass = hass;
+  }
+}
+
+const openPopup = (node, hass, config) =>
+  showPopup(node, hass, config.title, () => {
+    const content = make(`${POPUP}-content`);
+    content.setCards(config.cards ?? []);
+    return content;
+  });
+
+/* Opening it from anywhere on the dashboard */
+
+const getApp = () => document.querySelector("home-assistant");
+const known = new Map();
+
+/** The pop-ups of the dashboard that is open now, and remember them. */
+const loadPopups = async () => {
+  const hass = getApp()?.hass;
+  const path = window.location.pathname.split("/")[1];
+  if (hass?.panels?.[path]?.component_name !== "lovelace") return new Map();
+  try {
+    const config = await hass.callWS({
+      type: "lovelace/config",
+      url_path: path === "lovelace" ? null : path,
+      force: false,
+    });
+    known.set(path, findPopups(config));
+  } catch {
+    // A dashboard that Home Assistant makes by itself has no settings
+    known.set(path, new Map());
+  }
+  return known.get(path);
+};
+
+const hashOf = (path) => {
+  const hash = String(path ?? "");
+  if (!hash.startsWith("#")) return "";
+  try {
+    return addressOf({ address: decodeURIComponent(hash) });
+  } catch {
+    return addressOf({ address: hash });
+  }
+};
+
+const openAddress = async (address) => {
+  const config = (await loadPopups()).get(address);
+  const app = getApp();
+  if (config) openPopup(app, app.hass, config);
+};
+
+/** Before Home Assistant goes to an address. Then it does not have to. */
+const onNavigate = (ev) => {
+  const address = hashOf(ev.detail?.path);
+  if (!address || ev.defaultPrevented) return;
+  if (!known.get(window.location.pathname.split("/")[1])?.has(address)) return;
+  ev.preventDefault();
+  openAddress(address);
+};
+
+/** After it went to an address: in older versions, for a pop-up that was just
+ *  added, and for a link to a pop-up. */
+const onLocation = async (ev) => {
+  const address = hashOf(window.location.hash);
+  if (!address) return;
+  const config = (await loadPopups()).get(address);
+  // Other cards use such addresses too
+  if (!config || hashOf(window.location.hash) !== address) return;
+  if (ev && !ev.detail?.replace) {
+    // Go back to the page itself, so that closing the pop-up ends there
+    await new Promise((resolve) => {
+      window.addEventListener("popstate", resolve, { once: true });
+      setTimeout(resolve, 500);
+      window.history.back();
+    });
+  } else {
+    const { pathname, search } = window.location;
+    window.history.replaceState(window.history.state, "", pathname + search);
+  }
+  const app = getApp();
+  openPopup(app, app.hass, config);
+};
+
+const listen = async () => {
+  window.addEventListener("hass-navigate", onNavigate);
+  window.addEventListener("location-changed", (ev) => {
+    if (window.location.hash) onLocation(ev);
+    else if (!known.has(window.location.pathname.split("/")[1])) loadPopups();
+  });
+  // When the page is opened, Home Assistant still has to connect
+  for (let i = 0; i < 100 && !getApp()?.hass?.panels; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await loadPopups();
+  onLocation();
+};
+
+/* The card. On the dashboard it is only visible while you edit it */
+
+class PopupCard extends Base {
+  static getConfigElement() {
+    return document.createElement(`${POPUP}-editor`);
+  }
+
+  static getStubConfig() {
+    return { title: "Pop-up", cards: [] };
+  }
+
+  setConfig(config) {
+    if (config.cards && !Array.isArray(config.cards)) {
+      throw new Error("The cards must be a list");
+    }
+    this._config = config;
+    this._update();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+  }
+
+  set preview(preview) {
+    if (this._preview === preview) return;
+    this._preview = preview;
+    this._update();
+    fire(this, "card-visibility-changed", { value: !this.hidden });
+  }
+
+  get preview() {
+    return this._preview;
+  }
+
+  getCardSize() {
+    return this._preview ? 1 : 0;
+  }
+
+  getGridOptions() {
+    return { columns: 6, rows: 1, min_columns: 4, min_rows: 1 };
+  }
+
+  _update() {
+    this.hidden = !this._preview;
+    if (this.hidden || !this._config) return;
+    if (!this._name) {
+      const card = make("ha-card");
+      const button = make("button");
+      button.addEventListener("click", () => openPopup(this, this._hass, this._config));
+      const icon = make("span", "icon");
+      icon.append(makeIcon("mdi:card-multiple-outline"));
+      this._name = make("span", "name");
+      this._text = make("span", "state");
+      const text = make("span", "text");
+      text.append(this._name, this._text);
+      button.append(icon, text);
+      card.append(button);
+      card.style.setProperty("--color", "var(--primary-color)");
+      this.attachShadow({ mode: "open" }).append(
+        make("style", "", `${CARD_STYLE} :host([hidden]) { display: none; }`),
+        card
+      );
+    }
+    const address = addressOf(this._config);
+    setText(this._name, this._config.title || "Pop-up");
+    setText(this._text, address ? `Navigate to #${address}` : "Fill in an address");
+  }
+}
+
+const POPUP_LABELS = { title: "Title", address: "Address" };
+const POPUP_HELP = {
+  title: "Shown at the top of the pop-up.",
+  address: "Optional. Without it, the title is used.",
+};
+const POPUP_SCHEMA = [
+  { name: "title", selector: { text: {} } },
+  { name: "address", selector: { text: {} } },
+];
+
+class PopupEditor extends Base {
+  setConfig(config) {
+    this._config = config;
+    this._update();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._update();
+  }
+
+  set lovelace(lovelace) {
+    this._lovelace = lovelace;
+    if (this._cards) this._cards.lovelace = lovelace;
+  }
+
+  _changed(config) {
+    this._config = config;
+    fire(this, "config-changed", { config });
+    this._update();
+  }
+
+  async _build() {
+    this._building = true;
+    // The editor of a stack can pick, change and move any card
+    const helpers = await window.loadCardHelpers();
+    helpers.createCardElement({ type: "vertical-stack", cards: [] }); // this loads it
+    const stack = await customElements.whenDefined("hui-vertical-stack-card");
+    this._cards = await stack.getConfigElement();
+    await loadForm();
+
+    this._form = make("ha-form");
+    this._form.schema = POPUP_SCHEMA;
+    this._form.computeLabel = ({ name }) => POPUP_LABELS[name];
+    this._form.computeHelper = ({ name }) => POPUP_HELP[name];
+    this._form.addEventListener("value-changed", (ev) => {
+      ev.stopPropagation();
+      const config = { ...this._config, ...ev.detail.value };
+      for (const { name } of POPUP_SCHEMA) if (!config[name]) delete config[name];
+      this._changed(config);
+    });
+    this._cards.lovelace = this._lovelace;
+    this._cards.addEventListener("config-changed", (ev) => {
+      ev.stopPropagation();
+      const old = this._config.cards ?? [];
+      let { cards } = ev.detail.config;
+      if (cards.length > old.length) {
+        // In a pop-up, a new climate card should not be a tile for another one
+        cards = cards.map((card) =>
+          card.type === `custom:${CARD}` && !card.display && !old.includes(card)
+            ? { ...card, display: "card", show_name: false }
+            : card
+        );
+      }
+      this._changed({ ...this._config, cards });
+    });
+    this._address = make("code");
+    const how = make("p");
+    how.append(
+      "To open it: edit any card on this dashboard, choose ",
+      make("b", "", "Navigate"),
+      " as its interaction, and fill in ",
+      this._address
+    );
+    this.attachShadow({ mode: "open" }).append(
+      make("style", "", `${EDITOR_STYLE} p { margin: 16px 0 0; } code { user-select: all;
+        padding: 2px 6px; border-radius: 6px; background: rgba(139, 145, 151, 0.2);
+        color: var(--primary-text-color); } p b { color: var(--primary-text-color); }`),
+      this._form,
+      how,
+      make("h3", "", "Cards in the pop-up"),
+      this._cards
+    );
+    this._ready = true;
+    this._update();
+    // It has a title of its own, which would be confusing here
+    await this._cards.updateComplete;
+    this._cards.shadowRoot?.append(make("style", "", "ha-form { display: none; }"));
+  }
+
+  _update() {
+    if (!this._config || !this._hass) return;
+    if (!this._ready) {
+      if (!this._building) this._build();
+      return;
+    }
+    this._form.hass = this._cards.hass = this._hass;
+    this._form.data = this._config;
+    const address = addressOf(this._config);
+    setText(this._address, address ? `#${address}` : "the address, after you fill it in");
+    const cards = this._config.cards ?? [];
+    if (this._shown !== cards) {
+      this._shown = cards;
+      this._cards.setConfig({ type: "vertical-stack", cards });
+    }
+  }
+}
+
 /* ---------- Tell Home Assistant ---------- */
 
 if (globalThis.customElements && !customElements.get(CARD)) {
   customElements.define(`${CARD}-content`, ClimateContent);
-  customElements.define(`${CARD}-dialog`, ClimateDialog);
+  customElements.define(DIALOG, PopupDialog);
   customElements.define(`${CARD}-editor`, ClimateEditor);
   customElements.define(CARD, ClimateCard);
+  customElements.define(`${POPUP}-content`, PopupContent);
+  customElements.define(`${POPUP}-editor`, PopupEditor);
+  customElements.define(POPUP, PopupCard);
+  listen();
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: CARD,
@@ -1107,6 +1459,12 @@ if (globalThis.customElements && !customElements.get(CARD)) {
     preview: true,
     documentationURL: "https://github.com/LucoPh/CustomCards",
   });
+  window.customCards.push({
+    type: POPUP,
+    name: "Popup Card",
+    description: "A pop-up with cards of your choice, that any card can open",
+    documentationURL: "https://github.com/LucoPh/CustomCards",
+  });
 }
 
-export { VERSION, activeButtons, buttonSchema, cleanButton, describe, press };
+export { VERSION, activeButtons, addressOf, buttonSchema, cleanButton, describe, findPopups, press };

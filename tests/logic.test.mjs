@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeButtons, buttonSchema, cleanButton, press } from "../dist/CustomCards.js";
+import {
+  activeButtons,
+  addressOf,
+  buttonSchema,
+  cleanButton,
+  findPopups,
+  press,
+} from "../dist/CustomCards.js";
 
 const climate = (entity_id, state, attributes = {}) => ({
   entity_id,
@@ -121,4 +128,17 @@ test("changing the kind of button removes the old settings", () => {
     cleanButton({ type: "action", name: "A", icon: "", temperature: 20, tap_action: {} }),
     { type: "action", name: "A", tap_action: {} }
   );
+});
+
+test("pop-ups are found anywhere on a dashboard, by address or title", () => {
+  const popup = (config) => ({ type: "custom:popup-card", cards: [], ...config });
+  const config = {
+    views: [
+      { cards: [popup({ title: "Air Conditioner" }), { type: "tile" }] },
+      { sections: [{ cards: [{ type: "grid", cards: [popup({ address: "#AC" })] }] }] },
+      { cards: [popup({})] },
+    ],
+  };
+  assert.deepEqual([...findPopups(config).keys()], ["air-conditioner", "ac"]);
+  assert.equal(addressOf({ address: " #Living Room ", title: "x" }), "living-room");
 });
