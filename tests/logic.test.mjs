@@ -193,7 +193,7 @@ test("the settings for coloring stay clean", () => {
   assert.equal(textOn("rgb(255, 193, 7)"), "#1c1200");
 });
 
-test("without air conditioners, a button bar only offers actions", () => {
+test("without air conditioners, a button bar offers everything else", () => {
   const { hass } = setup(climate(A, "heat"), climate(B, "heat"), []);
   const options = (config, button) =>
     Object.fromEntries(
@@ -202,9 +202,36 @@ test("without air conditioners, a button bar only offers actions", () => {
         .map(({ name, selector }) => [name, selector.select.options.map(({ value }) => value)])
     );
   assert.deepEqual(options({}, { type: "action" }), {
-    type: ["action"],
+    type: ["toggle", "action"],
     color_when: ["entity", "never"],
   });
-  assert.equal(options({ entities: [A] }, { type: "action" }).type.length, 3);
+  assert.equal(options({ entities: [A] }, { type: "action" }).type.length, 4);
   assert.deepEqual([...activeButtons(hass, { buttons: [{ type: "power", color_when: "all_off" }] })], []);
+});
+
+test("a button can turn other things on and off", async () => {
+  const state = (entity_id, value) => ({ entity_id, state: value, attributes: {} });
+  const button = { type: "toggle", targets: ["light.a", "switch.b", "group.c", "fan.gone"] };
+  const run = async (a, b, c, more) => {
+    const s = setup(climate(A, "off"), climate(B, "off"), [], {
+      "light.a": state("light.a", a),
+      "switch.b": state("switch.b", b),
+      "group.c": state("group.c", c),
+      "fan.gone": state("fan.gone", "unavailable"),
+    });
+    const config = { buttons: [{ ...button, ...more }] }; // without air conditioners
+    await press(s.hass, config, config.buttons[0]);
+    return [s.calls, activeButtons(s.hass, config).has(0)];
+  };
+  assert.deepEqual(await run("on", "off", "off"), [[["light.a", "turn_off"]], true]);
+  assert.deepEqual(await run("off", "off", "off"), [
+    [["light.a", "turn_on"], ["switch.b", "turn_on"], ["group.c", "turn_on"]],
+    false,
+  ]);
+  assert.deepEqual(await run("on", "off", "on", { power: "on", color_when: "all_on" }), [
+    [["switch.b", "turn_on"]],
+    false,
+  ]);
+  assert.deepEqual(cleanButton({ ...button, power: "toggle", color_when: "any_on", temperature: 3 }), button);
+  assert.deepEqual(cleanButton({ type: "toggle", targets: [] }), { type: "toggle" });
 });

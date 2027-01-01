@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.9.0";
+const VERSION = "1.10.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -52,6 +52,21 @@ const online = (hass, config) =>
   groupOf(config)
     .map((entity) => hass.states[entity])
     .filter((climate) => !isOffline(climate));
+
+/** What a button works for: its own choice of lights and so on, or the air conditioners. */
+const targetsOf = (hass, config, button) =>
+  button.type === "toggle"
+    ? (button.targets ?? []).map((id) => hass.states[id]).filter((state) => !isOffline(state))
+    : online(hass, config);
+/** Turn a light, switch and so on, on or off. */
+const toggleOne = (hass, { entity_id }, on) => {
+  const domain = entity_id.split(".")[0];
+  return hass.callService(
+    domain === "group" ? "homeassistant" : domain,
+    on ? "turn_on" : "turn_off",
+    { entity_id }
+  );
+};
 
 /** The settings of a button that are filled in. */
 const settingsOf = (button) =>
@@ -101,7 +116,7 @@ const forAll = async (group, task) => {
 
 /** Do what a button is for. Actions are done by Home Assistant itself. */
 const press = (hass, config, button) => {
-  const group = online(hass, config);
+  const group = targetsOf(hass, config, button);
   if (button.type === "set") {
     const settings = settingsOf(button);
     return forAll(group, (climate) => setOne(hass, climate, settings));
@@ -110,7 +125,7 @@ const press = (hass, config, button) => {
     button.power === "on" || (button.power !== "off" && !group.some(isOn));
   return forAll(
     group.filter((climate) => isOn(climate) !== on),
-    (climate) => switchOne(hass, climate, on)
+    (state) => (button.type === "toggle" ? toggleOne : switchOne)(hass, state, on)
   );
 };
 
@@ -130,10 +145,12 @@ const matches = (settings, climate) => {
   });
 };
 
+/** When to color a button, without a choice. */
+const standardWhen = ({ type }) => ({ set: "match", toggle: "any_on" })[type] ?? "never";
 /** When to color a button. Before version 1.5.0 there was only an entity. */
 const whenOf = (button) =>
   button.color_when ??
-  (button.type === "set" ? "match" : button.color_entity ? "entity" : "never");
+  (button.type !== "set" && button.color_entity ? "entity" : standardWhen(button));
 
 const hasState = (hass, { color_entity, color_state }) => {
   const state = hass.states[color_entity]?.state;
@@ -145,10 +162,10 @@ const hasState = (hass, { color_entity, color_state }) => {
  *  settings, only the one that says the most about how they are all set. */
 const activeButtons = (hass, config) => {
   const active = new Set();
-  const group = online(hass, config);
   let best;
   (config.buttons ?? []).forEach((button, index) => {
     const when = whenOf(button);
+    const group = targetsOf(hass, config, button);
     if (when !== "match") {
       const isActive = {
         any_on: () => group.some(isOn),
@@ -198,6 +215,11 @@ const colorOf = (climate) =>
   isOn(climate)
     ? `var(--state-climate-${climate.state}-color, var(--state-climate-heat-color, #ff8100))`
     : undefined;
+
+/** The color Home Assistant itself has for something that is on. */
+const ACTIVE_COLOR = "var(--state-active-color, #ffc107)";
+const activeColorOf = (entity) =>
+  `var(--state-${entity.split(".")[0].replaceAll("_", "-")}-active-color, ${ACTIVE_COLOR})`;
 
 /* ---------- Small helpers ---------- */
 
@@ -387,26 +409,31 @@ const valueOf = (hass, { entity, attribute }) => {
 };
 
 /** The bar with buttons. */
+/** A button for a light and so on shows its name, if nothing else is chosen. */
+const hasText = ({ type, name, icon, targets }) =>
+  Boolean(name || (type === "toggle" && !icon && targets?.length));
+
 class ButtonBar {
   constructor(config) {
     this._config = config;
     const buttons = config.buttons ?? [];
+    this._hasText = buttons.some(hasText);
     this.element = make("div", "bar");
     this.element.setAttribute("role", "group");
     this._buttons = buttons.map((button, index) => this._make(button, index));
     this.element.append(...this._buttons);
     // A first button with only an icon, such as on/off, stands apart
-    if (buttons.length > 1 && !buttons[0].name) {
+    if (this._hasText && !hasText(buttons[0])) {
       this._buttons[0].after(make("div", "line"));
     }
   }
 
   _make(button, index) {
-    const element = make("button", button.name ? "" : "small");
-    if (button.icon || !button.name) {
+    const element = make("button", hasText(button) || !this._hasText ? "" : "small");
+    if (button.icon || !hasText(button)) {
       element.append(makeIcon(button.icon || "mdi:gesture-tap-button"));
     }
-    if (button.name) element.append(make("span", "", button.name));
+    if (hasText(button)) element.append((element.text = make("span", "", button.name ?? "")));
     element.addEventListener("click", () => {
       if (button.type === "action") {
         fire(element, "hass-action", {
@@ -446,19 +473,28 @@ class ButtonBar {
   update(hass) {
     this._hass = hass;
     const config = this._config;
-    const group = online(hass, config);
     const active = activeButtons(hass, config);
     this._buttons.forEach((element, index) => {
       const button = config.buttons[index];
+      const isToggle = button.type === "toggle";
+      const group = targetsOf(hass, config, button);
       element.disabled = button.type !== "action" && !group.length;
       setAttribute(element, "aria-pressed", String(active.has(index)));
-      if (button.color && active.has(index)) this._color(element, button.color);
-      if (!button.name) {
+      const color = button.color || (isToggle && activeColorOf(button.targets?.[0] ?? ""));
+      if (color && active.has(index)) this._color(element, color);
+      if (element.text) {
+        setText(element.text, button.name || nameOf(hass, { entity: button.targets[0] }));
+      } else {
         const turnsOn =
           button.power === "on" || (button.power !== "off" && !group.some(isOn));
+        const all = isToggle
+          ? (button.targets ?? []).map((entity) => `${nameOf(hass, { entity })} `).join("and ")
+          : groupOf(config).length > 1
+            ? "all "
+            : "";
         const label =
-          button.type === "power" || !button.type
-            ? `Turn ${groupOf(config).length > 1 ? "all " : ""}${turnsOn ? "on" : "off"}`
+          isToggle || button.type === "power" || !button.type
+            ? `Turn ${all}${turnsOn ? "on" : "off"}`
             : `Button ${index + 1}`;
         setAttribute(element, "aria-label", label);
       }
@@ -1137,10 +1173,8 @@ class StatusCard extends PartCard {
 
 class ButtonBarCard extends PartCard {
   static getStubConfig(hass) {
-    const climate = firstOf(hass, "climate");
-    return climate
-      ? { entities: [climate], buttons: [{ type: "power", icon: "mdi:power" }] }
-      : { buttons: [{ type: "action", name: "Button" }] };
+    const entity = firstOf(hass, "light", "switch", "input_boolean", "fan");
+    return { buttons: [{ type: "toggle", ...(entity ? { targets: [entity] } : {}) }] };
   }
 
   _makePart(config) {
@@ -1149,7 +1183,9 @@ class ButtonBarCard extends PartCard {
 
   _update() {
     super._update();
-    if (this._card) setAccent(this._card, accentOf(this._hass, this._config));
+    if (!this._card) return;
+    const isForClimate = this._config.entities?.length;
+    setAccent(this._card, isForClimate ? accentOf(this._hass, this._config) : ACTIVE_COLOR);
   }
 }
 
@@ -1245,6 +1281,7 @@ const BUTTON_LABELS = {
   name: "Text on the button",
   icon: "Icon",
   type: "When you tap it",
+  targets: "What to turn on or off",
   power: "Turn on or off",
   hvac_mode: "Mode",
   temperature: "Temperature",
@@ -1262,16 +1299,18 @@ const BUTTON_LABELS = {
 };
 const BUTTON_HELP = {
   name: "Not needed if you choose an icon.",
+  targets: "If you choose more than one, the button works for all of them together.",
   hvac_mode: "Fill this in if the button should also turn them on.",
-  color: "Optional. Without it, the color of the mode, such as orange for heating.",
+  color: "Optional. Without it, the color Home Assistant has for it, such as orange for heating.",
   text_color_colored: "Optional, also for the icon. Without it, black or white, whichever is easier to read.",
   text_color: "Optional, also for the icon. Without it, the text color of your theme.",
   color_state: "Optional. Without it, the button is colored while the entity is on.",
 };
 const TYPES = {
-  power: "Turn all on or off",
+  toggle: "Turn something on or off",
+  action: "Run an action, such as a script or scene",
+  power: "Turn all air conditioners on or off",
   set: "Set all air conditioners",
-  action: "Run an action",
 };
 const WHEN = {
   match: "When all have these settings",
@@ -1281,6 +1320,26 @@ const WHEN = {
   entity: "When an entity has a certain state",
   never: "Never",
 };
+const WHEN_TOGGLE = {
+  any_on: "When at least one is on",
+  all_on: "When all are on",
+  all_off: "When all are off",
+  entity: WHEN.entity,
+  never: WHEN.never,
+};
+/** What can be turned on and off. */
+const TOGGLES = [
+  "automation",
+  "fan",
+  "group",
+  "humidifier",
+  "input_boolean",
+  "light",
+  "media_player",
+  "remote",
+  "siren",
+  "switch",
+];
 const POWER = {
   toggle: "Off if at least one is on, otherwise on",
   off: "Always turn off",
@@ -1365,6 +1424,10 @@ const buttonSchema = (hass, config, button) => {
       Object.entries(labels).filter(([key]) => hasGroup || always.includes(key))
     );
   const fields = {
+    toggle: [
+      { name: "targets", selector: { entity: { domain: TOGGLES, multiple: true } } },
+      { name: "power", selector: select(optionsOf(POWER)) },
+    ],
     power: [{ name: "power", selector: select(optionsOf(POWER)) }],
     set: settingFields(hass, config, button),
     action: [{ name: "tap_action", selector: { ui_action: { default_action: "none" } } }],
@@ -1373,13 +1436,17 @@ const buttonSchema = (hass, config, button) => {
   return [
     { name: "name", selector: { text: {} } },
     { name: "icon", selector: { icon: {} } },
-    { name: "type", required: true, selector: select(optionsOf(offered(TYPES, ["action", type]))) },
+    { name: "type", required: true, selector: select(optionsOf(offered(TYPES, ["toggle", "action", type]))) },
     ...fields[type],
     {
       name: "color_when",
       required: true,
       selector: select(
-        optionsOf(offered(type === "set" ? WHEN : others, ["entity", "never", when]))
+        optionsOf(
+          type === "toggle"
+            ? WHEN_TOGGLE
+            : offered(type === "set" ? WHEN : others, ["entity", "never", when])
+        )
       ),
     },
     ...(when === "entity" ? [{ name: "color_entity", selector: { entity: {} } }] : []),
@@ -1400,7 +1467,9 @@ const buttonSchema = (hass, config, button) => {
 const cleanButton = (button) => {
   const type = button.type ?? "power";
   const cleaned = { ...button };
-  const standard = type === "set" ? "match" : "never";
+  const standard = standardWhen({ type });
+  if (!cleaned.targets?.length) delete cleaned.targets;
+  if (type === "toggle" && cleaned.power === "toggle") delete cleaned.power;
   // This was chosen for another kind of button
   if (type !== "set" && cleaned.color_when === "match") delete cleaned.color_when;
   if (cleaned.color_when && cleaned.color_when !== "entity") {
@@ -1410,6 +1479,7 @@ const cleanButton = (button) => {
   if (cleaned.color_when === standard) delete cleaned.color_when;
   if (!cleaned.color_entity) delete cleaned.color_state;
   const keys = {
+    toggle: ["targets", "power"],
     power: ["power"],
     set: SETTINGS,
     action: ["tap_action"],
@@ -1438,7 +1508,12 @@ const describe = (hass, button) => {
     if (!action || action.action === "none") return "No action chosen yet";
     return `Runs ${action.perform_action ?? action.service ?? readable(action.action)}`;
   }
-  return { on: "Turns all on", off: "Turns all off" }[button.power] ?? "Turns all on or off";
+  const how = { on: "on", off: "off" }[button.power] ?? "on or off";
+  if (button.type === "toggle") {
+    const names = (button.targets ?? []).map((entity) => nameOf(hass, { entity }));
+    return names.length ? `Turns ${how}: ${names.join(", ")}` : "Nothing chosen yet";
+  }
+  return `Turns all ${how}`;
 };
 
 const EDITOR_STYLE = `
@@ -1651,19 +1726,24 @@ const BUTTON_LIST = {
   text: "They work for all air conditioners you chose for the shared buttons.",
   add: "Add button",
   create: ({ entity, entities }) => ({
-    type: entity || entities?.length ? "set" : "action",
+    type: entity || entities?.length ? "set" : "toggle",
   }),
   labels: BUTTON_LABELS,
   help: BUTTON_HELP,
   schema: buttonSchema,
   clean: cleanButton,
-  nameOf: (hass, { name, type = "power" }) =>
-    name || (type === "power" ? "On/off" : "Button without text"),
+  nameOf: (hass, button) =>
+    button.name ||
+    (hasText(button)
+      ? nameOf(hass, { entity: button.targets[0] })
+      : (button.type ?? "power") === "power"
+        ? "On/off"
+        : "Button without text"),
   describe,
   iconOf: (hass, { icon }) => icon || "mdi:gesture-tap-button",
   dataOf: (button) => ({
     type: "power",
-    ...((button.type ?? "power") === "power" ? { power: "toggle" } : {}),
+    ...(["power", "toggle"].includes(button.type ?? "power") ? { power: "toggle" } : {}),
     color_when: whenOf(button),
     ...button,
   }),
@@ -1754,9 +1834,9 @@ StatusCard.definition = {
 };
 
 ButtonBarCard.definition = {
-  labels: { entities: "Air conditioners", ...BACKGROUND_LABEL },
+  labels: { entities: "Air conditioners (optional)", ...BACKGROUND_LABEL },
   help: {
-    entities: "Optional. For buttons that turn them on or off, or change their settings.",
+    entities: "Only for buttons that change the mode, temperature and so on. Leave it empty for anything else.",
     ...BACKGROUND_HELP,
   },
   defaults: LOOK_DEFAULTS,
@@ -1765,7 +1845,7 @@ ButtonBarCard.definition = {
     ...lookFields(config),
   ],
   clean: cleanSwitches,
-  list: { ...BUTTON_LIST, text: "They work for all air conditioners you chose above." },
+  list: { ...BUTTON_LIST, text: "For lights, switches, scripts and more, or for the air conditioners you chose above." },
 };
 
 SwitchCard.definition = {
@@ -2158,7 +2238,7 @@ if (globalThis.customElements && !customElements.get(CARD)) {
   for (const [type, card, name, description] of [
     [CARD, ClimateCard, "Climate Card", "An air conditioner, with your own buttons for all of them together"],
     ["custom-status-card", StatusCard, "Status Card", "The state of one or more entities, next to each other"],
-    ["custom-button-bar-card", ButtonBarCard, "Button Bar Card", "A bar with your own buttons, also for several air conditioners together"],
+    ["custom-button-bar-card", ButtonBarCard, "Button Bar Card", "A bar with your own buttons, for lights, switches, scripts, air conditioners and more"],
     ["custom-switch-card", SwitchCard, "Switch Card", "A wide switch, for example for an automation"],
     ["custom-climate-controls-card", ControlsCard, "Climate Controls Card", "The dial and modes of an air conditioner"],
     ["custom-separator-card", SeparatorCard, "Separator Card", "A line between other cards"],

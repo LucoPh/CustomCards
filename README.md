@@ -88,8 +88,9 @@ conditioners.
 - **Status Card**: the state of one or more entities, next to each other. It can also show
   an attribute, such as the current temperature of an air conditioner. Tap one for
   more-info, or choose another action.
-- **Button Bar Card**: the same buttons as in the Climate Card. Without air conditioners,
-  the buttons run actions.
+- **Button Bar Card**: your own buttons, for anything. A button can turn one or more lights,
+  switches, fans and so on, on or off, or run an action such as a script or scene. If you
+  choose air conditioners, it can also have the same buttons as the Climate Card.
 - **Switch Card**: a wide switch for an automation, light, fan and so on, with your own
   text, icon and color.
 - **Climate Controls Card**: the dial and modes of an air conditioner.
