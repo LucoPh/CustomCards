@@ -78,6 +78,21 @@ optional:
 For another air conditioner, duplicate the card and change **Air conditioner in this
 card**.
 
+## Timer Card
+
+A timer with digits that flip like an old clock.
+
+<img src="images/timer-card.png" alt="A timer with large flipping digits for minutes and seconds, and a bar with pause, cancel, 5, 10 and 15 minutes" width="410">
+
+It uses a timer of Home Assistant, so it keeps running when you close the page. Make one
+under **Settings > Devices & services > Helpers > Create helper > Timer**.
+
+- The bar has play/pause and cancel, and your own **quick times**. Tap one and press play, or
+  turn on *Start right away*.
+- You can hide the text on top, the words below the digits and the bar, and show hours.
+- When the time is up, the digits are colored for a minute. For a sound or a notification, make
+  an automation for the event `timer.finished`.
+
 ## Separate cards
 
 Use only the parts you want, in your own order, and also for other things than air
@@ -122,7 +137,7 @@ Without HACS: copy `dist/CustomCards.js` to `/config/www/`, and add
 Resources**.
 
 In YAML, the types are `custom:climate-popup-card`, `custom:custom-status-card`,
-`custom:custom-button-bar-card`, `custom:custom-switch-card`,
+`custom:custom-button-bar-card`, `custom:custom-switch-card`, `custom:custom-timer-card`,
 `custom:custom-climate-controls-card` and `custom:custom-separator-card`.
 
 ## Development

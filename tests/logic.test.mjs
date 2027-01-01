@@ -4,8 +4,12 @@ import {
   activeButtons,
   buttonSchema,
   cleanButton,
+  clockOf,
+  digitsOf,
   popupOf,
   press,
+  secondsOf,
+  shortTime,
   textOn,
 } from "../dist/CustomCards.js";
 
@@ -234,4 +238,18 @@ test("a button can turn other things on and off", async () => {
   ]);
   assert.deepEqual(cleanButton({ ...button, power: "toggle", color_when: "any_on", temperature: 3 }), button);
   assert.deepEqual(cleanButton({ type: "toggle", targets: [] }), { type: "toggle" });
+});
+
+test("times of a timer", () => {
+  assert.deepEqual(
+    [300, "300", "0:05:00", { minutes: 5 }, "1 day, 2:00:00", undefined, "x"].map(secondsOf),
+    [300, 300, 300, 300, 93600, 0, 0]
+  );
+  assert.equal(clockOf(5405), "01:30:05");
+  assert.deepEqual(
+    [30, 60, 90, 300, 3600, 5400, 4800, 3605].map(shortTime),
+    ["30 sec", "1 min", "1:30 min", "5 min", "1 h", "1.5 h", "1:20 h", "1:00:05 h"]
+  );
+  assert.deepEqual(digitsOf(5405, true), [["hours", "01"], ["minutes", "30"], ["seconds", "05"]]);
+  assert.deepEqual(digitsOf(7200), [["minutes", "120"], ["seconds", "00"]]);
 });

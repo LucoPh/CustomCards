@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.10.0";
+const VERSION = "1.11.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -409,6 +409,23 @@ const valueOf = (hass, { entity, attribute }) => {
 };
 
 /** The bar with buttons. */
+/** Give a button a color, and text that is easy to read on it. */
+const colorButton = (element, color) => {
+  if (!element.probe) {
+    element.style.setProperty("--accent", cssColor(color));
+    element.probe = make("span");
+    element.probe.hidden = true;
+    element.probe.style.color = cssColor(color);
+    element.append(element.probe);
+  }
+  // The browser knows the real color, which can come from the theme. Look every
+  // time, as the theme can be loaded later or change
+  const text = textOn(getComputedStyle(element.probe).color);
+  if (element.style.getPropertyValue("--on-accent") !== text) {
+    element.style.setProperty("--on-accent", text);
+  }
+};
+
 /** A button for a light and so on shows its name, if nothing else is chosen. */
 const hasText = ({ type, name, icon, targets }) =>
   Boolean(name || (type === "toggle" && !icon && targets?.length));
@@ -454,22 +471,6 @@ class ButtonBar {
     return element;
   }
 
-  _color(element, color) {
-    if (!element.probe) {
-      element.style.setProperty("--accent", cssColor(color));
-      element.probe = make("span");
-      element.probe.hidden = true;
-      element.probe.style.color = cssColor(color);
-      element.append(element.probe);
-    }
-    // The browser knows the real color, which can come from the theme. Look every
-    // time, as the theme can be loaded later or change
-    const text = textOn(getComputedStyle(element.probe).color);
-    if (element.style.getPropertyValue("--on-accent") !== text) {
-      element.style.setProperty("--on-accent", text);
-    }
-  }
-
   update(hass) {
     this._hass = hass;
     const config = this._config;
@@ -481,7 +482,7 @@ class ButtonBar {
       element.disabled = button.type !== "action" && !group.length;
       setAttribute(element, "aria-pressed", String(active.has(index)));
       const color = button.color || (isToggle && activeColorOf(button.targets?.[0] ?? ""));
-      if (color && active.has(index)) this._color(element, color);
+      if (color && active.has(index)) colorButton(element, color);
       if (element.text) {
         setText(element.text, button.name || nameOf(hass, { entity: button.targets[0] }));
       } else {
@@ -1106,6 +1107,352 @@ const PART_CARD_STYLE = `${PART_STYLE}
   .separator { margin: 8px auto; border-radius: 99px; background: var(--accent, var(--divider-color)); }
 `;
 
+/* ---------- The timer ---------- */
+
+/** A time as 300, "0:05:00" or { minutes: 5 }, in seconds. */
+const secondsOf = (time) => {
+  if (time == null || time === "") return 0;
+  if (typeof time === "object") {
+    const { days = 0, hours = 0, minutes = 0, seconds = 0 } = time;
+    const all = ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60;
+    return Math.round(all + Number(seconds)) || 0;
+  }
+  if (!String(time).includes(":")) return Math.round(Number(time)) || 0;
+  // Home Assistant can write "1 day, 2:00:00"
+  const [clock, days = 0] = String(time).split(/ days?, /).reverse();
+  const [hours, minutes, seconds = 0] = clock.split(":").map(Number);
+  return secondsOf({ days, hours, minutes, seconds });
+};
+const two = (number) => String(number).padStart(2, "0");
+const partsOf = (seconds) => ({
+  hours: Math.floor(seconds / 3600),
+  minutes: Math.floor(seconds / 60) % 60,
+  seconds: seconds % 60,
+});
+/** The way Home Assistant writes a time, such as 00:05:00. */
+const clockOf = (seconds) => Object.values(partsOf(seconds)).map(two).join(":");
+/** The way people write a time: 30 sec, 5 min, 1.5 h or 1:20 h. */
+const shortTime = (time) => {
+  const { hours, minutes, seconds } = partsOf(time);
+  if (time < 60) return `${time} sec`;
+  if (!hours) return seconds ? `${minutes}:${two(seconds)} min` : `${minutes} min`;
+  if (seconds) return `${hours}:${two(minutes)}:${two(seconds)} h`;
+  return minutes % 30 ? `${hours}:${two(minutes)} h` : `${hours + minutes / 60} h`;
+};
+/** What is on the digits. Without hours, there can be more than 99 minutes. */
+const digitsOf = (time, withHours) => {
+  const { hours, minutes, seconds } = partsOf(time);
+  return [
+    ...(withHours ? [["hours", two(hours)]] : []),
+    ["minutes", two(withHours ? minutes : hours * 60 + minutes)],
+    ["seconds", two(seconds)],
+  ];
+};
+
+const TIMER_COLOR = "var(--state-climate-heat-color, #ff8100)";
+const UP_TIME = 60000; // how long it shows that the time is up, in ms
+const FLIP_TIME = 220; // for each half, in ms
+
+const TIMER_STYLE = `
+  .timer {
+    --tile: var(--ha-card-background, var(--card-background-color, #fff));
+    display: flex; flex-direction: column; align-items: center; gap: 20px;
+    color: var(--primary-text-color); text-align: center;
+  }
+  .timer .name { font-size: 16px; line-height: 24px; font-weight: 500; }
+  .timer .about { margin-top: 2px; font-size: 14px; line-height: 20px; opacity: 0.75; }
+  .digits { width: 100%; container-type: inline-size; }
+  .groups {
+    --w: min(var(--max), (100cqw - var(--gaps)) / var(--count));
+    display: flex; justify-content: center; align-items: flex-start;
+  }
+  .group > div { display: flex; gap: 4px; }
+  .group p { margin: 8px 0 0; font-size: 13px; line-height: 18px; opacity: 0.75; }
+  .digit {
+    position: relative; flex: none; width: var(--w); height: calc(var(--w) * 1.46);
+    font-size: calc(var(--w) * 0.97); font-weight: 500; perspective: 320px;
+    font-variant-numeric: tabular-nums;
+  }
+  .digit > span {
+    position: absolute; left: 0; right: 0; height: calc(50% - 1px); overflow: hidden;
+    backface-visibility: hidden;
+  }
+  .digit i {
+    display: block; height: calc(var(--w) * 1.46); line-height: calc(var(--w) * 1.46);
+    font-style: normal;
+  }
+  .digit .top {
+    top: 0; border-radius: 14px 14px 3px 3px;
+    background: color-mix(in srgb, var(--primary-text-color) 11%, var(--tile));
+  }
+  .digit .low {
+    bottom: 0; border-radius: 3px 3px 14px 14px;
+    background: color-mix(in srgb, var(--primary-text-color) 7%, var(--tile));
+  }
+  .digit .low i { margin-top: calc(var(--w) * -0.73 - 1px); }
+  .digit .top.flap { transform-origin: 50% 100%; transform: rotateX(-90deg); }
+  .digit .low.flap { transform-origin: 50% 0; }
+  .up .digit { color: var(--accent); }
+  .timer .bar { align-self: stretch; overflow: hidden; }
+  .timer .bar .round { flex: none; width: 48px; padding: 0; }
+  .timer .bar .round.active { background: var(--accent); color: var(--on-accent, #1c1200); }
+  .times {
+    flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none;
+    border-radius: 24px;
+  }
+  .times::-webkit-scrollbar { display: none; }
+  .timer .times button { min-width: 48px; padding: 0 10px; }
+  .timer .times button[aria-pressed="true"] {
+    background: rgba(139, 145, 151, 0.35); color: inherit;
+  }
+`;
+
+/** One digit, which flips to another one like an old clock. */
+class Digit {
+  constructor(value) {
+    this._value = value;
+    this.element = make("div", "digit");
+    // Behind: the new top and the old bottom. In front: the two halves that move
+    [this._top, this._low, this._topFlap, this._lowFlap] = ["top", "low", "top flap", "low flap"].map(
+      (name) => {
+        const half = make("span", name);
+        half.append(make("i", "", value));
+        this.element.append(half);
+        return half;
+      }
+    );
+  }
+
+  set(value) {
+    const old = this._value;
+    if (value === old) return;
+    this._value = value;
+    setText(this._top.firstChild, value);
+    setText(this._low.firstChild, old);
+    setText(this._topFlap.firstChild, old);
+    setText(this._lowFlap.firstChild, value);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    this._topFlap.animate(
+      [{ transform: "rotateX(0)" }, { transform: "rotateX(-90deg)" }],
+      { duration: FLIP_TIME, easing: "ease-in" }
+    );
+    this._lowFlap.animate(
+      [{ transform: "rotateX(90deg)" }, { transform: "rotateX(0)" }],
+      { duration: FLIP_TIME, delay: FLIP_TIME, easing: "ease-out", fill: "backwards" }
+    );
+  }
+}
+
+class Timer {
+  constructor(config) {
+    this._config = config;
+    this._times = (config.times ?? [])
+      .map((item) => ({ time: secondsOf(item?.duration ?? item), name: item?.name }))
+      .filter(({ time }) => time > 0);
+    const element = (this.element = make("div", "timer"));
+    element.append(make("style", "", TIMER_STYLE));
+    if (config.show_title ?? true) {
+      const title = make("div");
+      this._name = make("div", "name");
+      this._about = make("div", "about");
+      title.append(this._name, this._about);
+      element.append(title);
+    }
+    const digits = make("div", "digits");
+    digits.setAttribute("role", "timer");
+    this._groups = make("div", "groups");
+    digits.append(this._groups);
+    element.append(digits);
+    if (config.show_buttons ?? true) element.append(this._makeBar());
+  }
+
+  _makeBar() {
+    const bar = make("div", "bar");
+    bar.setAttribute("role", "group");
+    const round = (icon, action) => {
+      const button = make("button", "round");
+      button.icon = makeIcon(icon);
+      button.append(button.icon);
+      button.addEventListener("click", () => run(button, action));
+      return button;
+    };
+    this._play = round("mdi:play", () => this._toggle());
+    this._cancel = round("mdi:close", () => this._stop());
+    setAttribute(this._cancel, "aria-label", "Cancel");
+    bar.append(this._play, this._cancel);
+    if (!this._times.length) return bar;
+    const times = make("div", "times");
+    this._quick = this._times.map(({ time, name }) => {
+      const button = make("button", "", name || shortTime(time));
+      button.addEventListener("click", () => run(button, () => this._choose(time)));
+      return button;
+    });
+    times.append(...this._quick);
+    bar.append(make("div", "line"), times);
+    return bar;
+  }
+
+  get _state() {
+    return this._hass.states[this._config.entity];
+  }
+
+  _call(service, data) {
+    this._upUntil = 0;
+    return this._hass.callService("timer", service, { entity_id: this._config.entity, ...data });
+  }
+
+  _start(time) {
+    return this._call("start", time ? { duration: clockOf(time) } : {});
+  }
+
+  /** The time it starts with: the chosen one, or otherwise the one of the timer. */
+  get _total() {
+    const own = secondsOf(this._state?.attributes.duration);
+    if (this._state?.state !== "idle") return own;
+    return this._chosen || own || this._times[0]?.time || 0;
+  }
+
+  _toggle() {
+    const { state } = this._state;
+    if (state === "active") return this._call("pause");
+    // Without a time, it goes on where it was
+    return this._start(state === "paused" ? undefined : this._total);
+  }
+
+  async _stop() {
+    if (this._state.state !== "idle") {
+      this._chosen = this._total;
+      await this._call("cancel");
+    }
+    this._upUntil = 0;
+    this._draw();
+  }
+
+  async _choose(time) {
+    const { state } = this._state;
+    this._chosen = time;
+    if (state === "active" || this._config.start_right_away) return this._start(time);
+    if (state === "paused") await this._call("cancel");
+    this._upUntil = 0;
+    this._draw();
+  }
+
+  update(hass) {
+    this._hass = hass;
+    const timer = this._state;
+    const end = Date.parse(timer?.attributes.finishes_at);
+    // Home Assistant does not tell that the time is up, only that it is not running
+    if (timer?.state === "idle" && this._end && Date.now() >= this._end - 1500) {
+      this._upUntil = this._end + UP_TIME;
+    }
+    if (timer?.state !== "idle") this._upUntil = 0;
+    this._end = timer?.state === "active" ? end : undefined;
+    this._draw();
+  }
+
+  _draw() {
+    clearTimeout(this._next);
+    const config = this._config;
+    const timer = this._state;
+    const state = timer?.state;
+    const now = Date.now();
+    const isKnown = ["idle", "active", "paused"].includes(state);
+    const isUp = state === "idle" && now < this._upUntil;
+    const ms = state === "active" ? Math.max(0, this._end - now) : 0;
+    const left = {
+      active: () => Math.ceil(ms / 1000),
+      paused: () => secondsOf(timer.attributes.remaining),
+      idle: () => (isUp ? 0 : this._total),
+    }[state]?.() ?? 0;
+
+    this.element.classList.toggle("up", isUp);
+    this._drawDigits(left);
+    if (this._name) {
+      setText(this._name, config.name || timer?.attributes.friendly_name || config.entity || "Timer");
+      setText(
+        this._about,
+        !isKnown
+          ? timer
+            ? "Not available"
+            : "Choose a timer"
+          : isUp
+            ? "Time is up"
+            : { idle: "Not started", paused: "Paused", active: `Ready at ${this._clock()}` }[state]
+      );
+    }
+    if (this._play) {
+      const isActive = state === "active";
+      const icon = isActive ? "mdi:pause" : "mdi:play";
+      if (this._play.icon.icon !== icon) this._play.icon.icon = icon;
+      setAttribute(
+        this._play,
+        "aria-label",
+        isActive ? "Pause" : state === "paused" ? "Continue" : "Start"
+      );
+      this._play.classList.toggle("active", isActive);
+      colorButton(this._play, config.color || TIMER_COLOR);
+      this._play.disabled = !isKnown || (state === "idle" && !this._total);
+      this._cancel.disabled = !isKnown || (state === "idle" && !isUp);
+      this._quick?.forEach((button, index) => {
+        button.disabled = !isKnown;
+        setAttribute(button, "aria-pressed", String(this._times[index].time === this._total));
+      });
+    }
+
+    // Draw again when the next second starts, for as long as it is on the page
+    const wait = ms > 0 ? (ms % 1000) + 5 : isUp ? this._upUntil - now + 5 : 0;
+    if (wait && this.element.isConnected) {
+      this._next = setTimeout(() => this.element.isConnected && this._draw(), wait);
+    }
+  }
+
+  _drawDigits(left) {
+    const withHours = this._config.show_hours;
+    const groups = digitsOf(left, withHours);
+    const layout = groups.map(([, text]) => text.length).join();
+    if (this._layout !== layout) {
+      this._layout = layout;
+      this._digits = groups.map(([, text]) => [...text].map((value) => new Digit(value)));
+      const count = this._digits.flat().length;
+      const gap = withHours ? 12 : 20;
+      const gaps = (groups.length - 1) * gap + (count - groups.length) * 4;
+      this._groups.style.cssText = `--count: ${count}; --gaps: ${gaps}px; --max: ${withHours ? 52 : 74}px; gap: ${gap}px`;
+      this._groups.replaceChildren(
+        ...groups.map(([name], index) => {
+          const group = make("div", "group");
+          const row = make("div");
+          row.setAttribute("aria-hidden", "true");
+          row.append(...this._digits[index].map(({ element }) => element));
+          group.append(row);
+          if (this._config.show_labels ?? true) group.append(make("p", "", name));
+          return group;
+        })
+      );
+    }
+    groups.forEach(([, text], index) =>
+      [...text].forEach((value, i) => this._digits[index][i].set(value))
+    );
+    setAttribute(
+      this._groups.parentElement,
+      "aria-label",
+      groups.map(([name, text]) => `${Number(text)} ${name}`).join(", ")
+    );
+  }
+
+  /** When it is ready, written the way chosen in Home Assistant. */
+  _clock() {
+    const { locale, config } = this._hass;
+    const format = locale?.time_format;
+    const options = { hour: "numeric", minute: "2-digit" };
+    if (format === "12" || format === "24") options.hourCycle = format === "12" ? "h12" : "h23";
+    if (locale?.time_zone === "server") options.timeZone = config.time_zone;
+    return new Date(this._end).toLocaleTimeString(
+      format === "system" ? undefined : locale?.language,
+      options
+    );
+  }
+}
+
 const firstOf = (hass, ...domains) =>
   Object.keys(hass.states).find((id) => domains.includes(id.split(".")[0])) ?? "";
 
@@ -1118,7 +1465,7 @@ class PartCard extends Base {
   }
 
   setConfig(config) {
-    for (const key of ["buttons", "items"]) {
+    for (const key of ["buttons", "items", "times"]) {
       if (config[key] && !Array.isArray(config[key])) {
         throw new Error(`The ${key} must be a list`);
       }
@@ -1197,6 +1544,29 @@ class SwitchCard extends PartCard {
   _makePart(config) {
     setAccent(this._card, "var(--primary-color)");
     return new Switch(config);
+  }
+}
+
+class TimerCard extends PartCard {
+  static getStubConfig(hass) {
+    return {
+      entity: firstOf(hass, "timer"),
+      times: [300, 600, 900].map((time) => ({ duration: clockOf(time) })),
+      background: true,
+    };
+  }
+
+  getCardSize() {
+    return 4;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: "auto", min_columns: 6 };
+  }
+
+  _makePart(config) {
+    setAccent(this._card, config.color ? cssColor(config.color) : TIMER_COLOR);
+    return new Timer(config);
   }
 }
 
@@ -1903,6 +2273,78 @@ ControlsCard.definition = {
   clean: cleanSwitches,
 };
 
+const TIMER_DEFAULTS = {
+  show_title: true,
+  show_hours: false,
+  show_labels: true,
+  show_buttons: true,
+  start_right_away: false,
+};
+TimerCard.definition = {
+  labels: {
+    entity: "Timer",
+    name: "Name",
+    color: "Color",
+    show_title: "Show the text on top",
+    show_hours: "Show hours",
+    show_labels: "Show the words below the digits",
+    show_buttons: "Show the buttons",
+    start_right_away: "Start right away",
+    ...BACKGROUND_LABEL,
+  },
+  help: {
+    entity: "You can make one in Home Assistant, under Settings > Devices & services > Helpers.",
+    name: "Optional. Without it, the name of the timer is used.",
+    color: "Optional. Without it, orange.",
+    show_title: "The name, and when it is ready.",
+    show_hours: "Without them, 1.5 hours is shown as 90 minutes.",
+    show_labels: "Hours, minutes and seconds.",
+    show_buttons: "Without them, the card only shows the time.",
+    start_right_away: "When you tap a quick time. Otherwise, you press play after it.",
+    ...BACKGROUND_HELP,
+  },
+  defaults: { ...TIMER_DEFAULTS, ...LOOK_DEFAULTS },
+  schema: (config) => [
+    { name: "entity", required: true, selector: { entity: { domain: "timer" } } },
+    ...(config.show_title ?? true ? [{ name: "name", selector: { text: {} } }] : []),
+    { name: "color", selector: { ui_color: {} } },
+    ...Object.keys(TIMER_DEFAULTS).map((name) => ({ name, selector: { boolean: {} } })),
+    ...lookFields(config),
+  ],
+  clean: (config) => {
+    for (const [name, standard] of Object.entries(TIMER_DEFAULTS)) {
+      if (config[name] === standard) delete config[name];
+    }
+    return cleanSwitches(config);
+  },
+  list: {
+    key: "times",
+    title: "Quick times",
+    text: "They are to the right of the line. If they do not fit, you can swipe through them.",
+    add: "Add time",
+    create: ({ times }) => ({
+      duration: clockOf(secondsOf(times?.at(-1)?.duration ?? times?.at(-1)) + 300),
+    }),
+    labels: { duration: "Time", name: "Text on the button" },
+    help: { name: "Optional. Without it, the time is shown." },
+    schema: () => [
+      { name: "duration", required: true, selector: { duration: {} } },
+      { name: "name", selector: { text: {} } },
+    ],
+    clean: ({ duration, name }) => ({
+      duration: clockOf(secondsOf(duration)),
+      ...(name ? { name } : {}),
+    }),
+    nameOf: (hass, item) => item.name || shortTime(secondsOf(item.duration ?? item)),
+    describe: (hass, item) => (item.name ? shortTime(secondsOf(item.duration ?? item)) : ""),
+    iconOf: () => "mdi:timer-outline",
+    dataOf: (item) => ({
+      duration: partsOf(secondsOf(item.duration ?? item)),
+      name: item.name,
+    }),
+  },
+};
+
 SeparatorCard.definition = {
   labels: {
     length: "Length",
@@ -2240,6 +2682,7 @@ if (globalThis.customElements && !customElements.get(CARD)) {
     ["custom-status-card", StatusCard, "Status Card", "The state of one or more entities, next to each other"],
     ["custom-button-bar-card", ButtonBarCard, "Button Bar Card", "A bar with your own buttons, for lights, switches, scripts, air conditioners and more"],
     ["custom-switch-card", SwitchCard, "Switch Card", "A wide switch, for example for an automation"],
+    ["custom-timer-card", TimerCard, "Timer Card", "A timer with digits that flip, and your own quick times"],
     ["custom-climate-controls-card", ControlsCard, "Climate Controls Card", "The dial and modes of an air conditioner"],
     ["custom-separator-card", SeparatorCard, "Separator Card", "A line between other cards"],
   ]) {
@@ -2254,4 +2697,17 @@ if (globalThis.customElements && !customElements.get(CARD)) {
   }
 }
 
-export { VERSION, activeButtons, buttonSchema, cleanButton, describe, popupOf, press, textOn };
+export {
+  VERSION,
+  activeButtons,
+  buttonSchema,
+  cleanButton,
+  clockOf,
+  describe,
+  digitsOf,
+  popupOf,
+  press,
+  secondsOf,
+  shortTime,
+  textOn,
+};
