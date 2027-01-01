@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.13.1";
+const VERSION = "1.14.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -408,15 +408,17 @@ const valueOf = (hass, { entity, attribute }) => {
   return hass.formatEntityAttributeValue?.(state, attribute) ?? String(value);
 };
 
-/** The bar with buttons. */
 /** Give a button a color, and text that is easy to read on it. */
 const colorButton = (element, color) => {
   if (!element.probe) {
-    element.style.setProperty("--accent", cssColor(color));
     element.probe = make("span");
     element.probe.hidden = true;
-    element.probe.style.color = cssColor(color);
     element.append(element.probe);
+  }
+  if (element.accent !== color) {
+    element.accent = color;
+    element.style.setProperty("--accent", cssColor(color));
+    element.probe.style.color = cssColor(color);
   }
   // The browser knows the real color, which can come from the theme. Look every
   // time, as the theme can be loaded later or change
@@ -426,10 +428,20 @@ const colorButton = (element, color) => {
   }
 };
 
+const setTextColors = (element, { text_color, text_color_colored }) => {
+  for (const [variable, color] of [
+    ["--button-text", text_color],
+    ["--button-text-colored", text_color_colored],
+  ]) {
+    if (color) element.style.setProperty(variable, cssColor(color));
+  }
+};
+
 /** A button for a light and so on shows its name, if nothing else is chosen. */
 const hasText = ({ type, name, icon, targets }) =>
   Boolean(name || (type === "toggle" && !icon && targets?.length));
 
+/** The bar with buttons. */
 class ButtonBar {
   constructor(config) {
     this._config = config;
@@ -461,12 +473,7 @@ class ButtonBar {
       }
       run(element, () => press(this._hass, this._config, button));
     });
-    for (const [variable, color] of [
-      ["--button-text", button.text_color],
-      ["--button-text-colored", button.text_color_colored],
-    ]) {
-      if (color) element.style.setProperty(variable, cssColor(color));
-    }
+    setTextColors(element, button);
     element.dataset.index = index;
     return element;
   }
@@ -499,6 +506,304 @@ class ButtonBar {
             : `Button ${index + 1}`;
         setAttribute(element, "aria-label", label);
       }
+    });
+  }
+}
+
+/* ---------- The selector ---------- */
+
+const MODE_ICONS = {
+  auto: "mdi:thermostat-auto",
+  cool: "mdi:snowflake",
+  dry: "mdi:water-percent",
+  fan_only: "mdi:fan",
+  heat: "mdi:fire",
+  heat_cool: "mdi:sun-snowflake-variant",
+  off: "mdi:power",
+};
+
+/** What there is to choose. Without own options: those of the dropdown, or the modes of
+ *  the air conditioners. */
+const choicesOf = (hass, { entity, entities, options }) => {
+  if (options?.length) return options;
+  if (entity) {
+    const all = hass.states[entity]?.attributes.options ?? [];
+    return all.map((option) => ({ type: "option", option }));
+  }
+  const modes = (entities ?? []).flatMap((id) => hass.states[id]?.attributes.hvac_modes ?? []);
+  return [...new Set(modes)]
+    .filter((mode) => mode !== "off")
+    .map((hvac_mode) => ({ type: "set", hvac_mode }));
+};
+
+/** The text of an option, if it has no name of its own. */
+const choiceText = (hass, entity, choice) => {
+  if (choice.name) return choice.name;
+  if (choice.type === "option") {
+    const state = hass.states[entity];
+    return state && choice.option && hass.formatEntityState
+      ? hass.formatEntityState(state, choice.option)
+      : (choice.option ?? "");
+  }
+  if (choice.type === "set") {
+    return Object.entries(settingsOf(choice))
+      .map(([key, value]) => (key === "temperature" ? `${value}°` : readable(value)))
+      .join(" ");
+  }
+  return choice.type === "toggle" && choice.targets?.length
+    ? nameOf(hass, { entity: choice.targets[0] })
+    : "";
+};
+const choiceIcon = ({ type, icon, hvac_mode }) =>
+  icon || (type === "set" ? MODE_ICONS[hvac_mode] : undefined);
+
+/** The position of the option that is chosen now, or -1. */
+const chosenOf = (hass, { entity, entities }, choices) => {
+  const state = hass.states[entity]?.state;
+  const option = choices.findIndex((choice) => choice.type === "option" && choice.option === state);
+  if (option >= 0) return option;
+  const [first = -1] = activeButtons(hass, { entities, buttons: choices });
+  return first;
+};
+
+/** What the on/off button does: for its own lights and so on, or the air conditioners. */
+const powerOf = ({ power_targets }) =>
+  power_targets?.length ? { type: "toggle", targets: power_targets } : { type: "power" };
+
+const SELECTOR_STYLE = `
+  .selector { color: var(--primary-text-color); }
+  .selector .name {
+    margin-bottom: 12px; font-size: 15px; line-height: 22px; font-weight: 500;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .selector .name:empty { display: none; }
+  .selector .bar { overflow: hidden; }
+  .selector .power.colored { background: var(--accent); color: var(--on-accent, #1c1200); }
+  .selector .power { transition: background-color 300ms, color 250ms; }
+  .selector .power[aria-pressed="true"]:not(.colored) { background: transparent; color: inherit; }
+  .scroll { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; border-radius: 24px; }
+  .scroll::-webkit-scrollbar { display: none; }
+  .choices {
+    position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+    width: max-content; min-width: 100%;
+  }
+  .choices .glow {
+    position: absolute; top: 0; bottom: 0; border-radius: 24px; background: var(--accent);
+    transition: background-color 350ms, opacity 250ms;
+  }
+  .choices.none .glow { opacity: 0; }
+  .choices.off .glow { background: rgba(139, 145, 151, 0.35); }
+  .choices button { position: relative; gap: 6px; padding: 0 8px; transition: color 250ms; }
+  .choices button[aria-pressed="true"] { background: transparent; }
+  .choices.off button[aria-pressed="true"] { color: var(--button-text, inherit); }
+  @media (prefers-reduced-motion: reduce) {
+    .choices .glow, .choices button, .selector .power { transition: none !important; }
+  }
+`;
+const WAIT_TIME = 4000; // how long something can take to change after a tap, in ms
+
+/** One choice out of several, with a highlight that slides to it. */
+class Selector {
+  constructor(config) {
+    this._config = config;
+    this._last = -1;
+    this._tapped = -1;
+    this.element = make("div", "selector");
+    this._bar = make("div", "bar");
+    this._bar.setAttribute("role", "group");
+    this._name = make("div", "name");
+    this.element.append(make("style", "", SELECTOR_STYLE), this._name, this._bar);
+    if (config.show_power) {
+      this._power = make("button", "small power");
+      this._power.append(makeIcon("mdi:power"));
+      this._power.addEventListener("click", () =>
+        run(this._power, () => press(this._hass, this._shared, powerOf(config)))
+      );
+      this._bar.append(this._power);
+      if (config.show_line ?? true) this._bar.append(make("div", "line"));
+    }
+    this._scroll = make("div", "scroll");
+    this._list = make("div", "choices none");
+    this._glow = make("div", "glow");
+    this._scroll.append(this._list);
+    this._bar.append(this._scroll);
+    // Its size is only known once it is on the page, and can change
+    const observer = new ResizeObserver(() => this._show("auto"));
+    observer.observe(this._scroll);
+    observer.observe(this._list);
+  }
+
+  /** For the buttons, an entity would be an air conditioner. Here, it is a dropdown. */
+  get _shared() {
+    return { entities: this._config.entities };
+  }
+
+  _make(choice, index) {
+    const element = make("button");
+    const { show_icons = true, show_texts = true, entity } = this._config;
+    const icon = choiceIcon(choice);
+    const text = choiceText(this._hass, entity, choice);
+    const hasIcon = icon && show_icons;
+    if (hasIcon) element.append(makeIcon(icon));
+    if (text && (show_texts || !hasIcon)) element.append(make("span", "", text));
+    if (!element.childNodes.length) element.append(makeIcon(icon || "mdi:gesture-tap-button"));
+    element.setAttribute("aria-label", text || `Option ${index + 1}`);
+    setTextColors(element, choice);
+    element.addEventListener("click", () => this._choose(element, choice, index));
+    return element;
+  }
+
+  _choose(element, choice, index) {
+    // Slide right away, and not only when everything has changed
+    this._pending = this._tapped = index;
+    this._isBusy = true;
+    clearTimeout(this._wait);
+    this._draw();
+    const stop = () => {
+      if (this._pending !== index) return;
+      this._pending = undefined;
+      this._draw();
+    };
+    run(element, async () => {
+      try {
+        await this._do(element, choice);
+      } catch (err) {
+        this._tapped = -1;
+        this._isBusy = false;
+        stop();
+        throw err;
+      }
+      if (this._pending !== index) return;
+      this._isBusy = false;
+      this._wait = setTimeout(stop, WAIT_TIME);
+      this._draw();
+    });
+  }
+
+  async _do(element, choice) {
+    const hass = this._hass;
+    const isSet = choice.type === "set";
+    // Choosing something also turns it on. A mode already does that by itself
+    if (this._isOff && !(isSet && choice.hvac_mode)) {
+      await press(hass, this._shared, { ...powerOf(this._config), power: "on" });
+    }
+    if (choice.type === "option") {
+      const { entity } = this._config;
+      await hass.callService(entity.split(".")[0], "select_option", {
+        entity_id: entity,
+        option: choice.option,
+      });
+    } else if (choice.type === "action") {
+      fire(element, "hass-action", {
+        config: { entity: this._config.entity, tap_action: choice.tap_action },
+        action: "tap",
+      });
+    } else {
+      await press(hass, this._shared, choice);
+    }
+  }
+
+  update(hass) {
+    this._hass = hass;
+    const choices = choicesOf(hass, this._config);
+    const layout = JSON.stringify(choices);
+    if (this._layout !== layout) {
+      this._layout = layout;
+      this._choices = choices;
+      this._buttons = choices.map((choice, index) => this._make(choice, index));
+      this._list.replaceChildren(this._glow, ...this._buttons);
+      this._shown = this._pending = undefined;
+      this._last = this._tapped = -1;
+    }
+    this._draw();
+  }
+
+  _draw() {
+    const hass = this._hass;
+    const config = this._config;
+    const { entity, entities } = config;
+    const power = targetsOf(hass, this._shared, powerOf(config));
+    const isOff = (this._isOff = Boolean(this._power && power.length && !power.some(isOn)));
+
+    const actual = chosenOf(hass, config, this._choices);
+    if (this._pending === actual && !this._isBusy) this._pending = undefined;
+    const tapped = this._choices[this._tapped];
+    let shown = this._pending ?? actual;
+    // Nothing tells whether an action was chosen, so remember that it was tapped
+    if (shown < 0 && tapped?.type === "action" && whenOf(tapped) === "never") shown = this._tapped;
+    // When it is off, show what was chosen before
+    if (shown < 0 && isOff) shown = this._last;
+    if (shown >= 0) this._last = shown;
+    const isGray = isOff && this._pending === undefined;
+
+    const choice = this._choices[shown];
+    const standard =
+      config.color || (entities?.length ? accentOf(hass, { entities }) : undefined) || TIMER_COLOR;
+    const color =
+      choice?.color ||
+      (choice?.type === "set" && choice.hvac_mode && !config.color
+        ? `var(--state-climate-${choice.hvac_mode.replaceAll("_", "-")}-color, ${TIMER_COLOR})`
+        : standard);
+
+    this._slide(shown);
+    this._list.classList.toggle("none", shown < 0);
+    this._list.classList.toggle("off", isGray);
+    this._glow.style.setProperty("--accent", cssColor(color));
+    this._buttons.forEach((element, index) => {
+      const { type } = this._choices[index];
+      element.disabled =
+        type === "option"
+          ? isOffline(hass.states[entity]) && hass.states[entity]?.state !== "unknown"
+          : type !== "action" && !targetsOf(hass, this._shared, this._choices[index]).length;
+      setAttribute(element, "aria-pressed", String(index === shown));
+      if (index === shown) colorButton(element, color);
+    });
+
+    if (this._power) {
+      this._power.disabled = !power.length;
+      const isPowered = power.length > 0 && !isOff;
+      setAttribute(this._power, "aria-pressed", String(isPowered));
+      setAttribute(this._power, "aria-label", isOff ? "Turn on" : "Turn off");
+      colorButton(this._power, color);
+      this._power.classList.toggle("colored", isPowered && (config.color_power ?? true));
+    }
+    const name =
+      config.name ||
+      hass.states[entity ?? (entities?.length === 1 ? entities[0] : undefined)]?.attributes
+        .friendly_name ||
+      "";
+    setText(this._name, (config.show_name ?? true) ? name : "");
+    setAttribute(this._bar, "aria-label", name || "Selector");
+  }
+
+  /** The side in front goes first, so that the highlight stretches on its way. */
+  _slide(to) {
+    const from = this._shown;
+    if (to < 0 || to === from) return;
+    this._shown = to;
+    const count = this._buttons.length;
+    const { style } = this._glow;
+    const isForward = to > from;
+    const ease = "cubic-bezier(0.3, 0, 0.2, 1)";
+    const slide =
+      `inset-inline-start ${isForward ? 420 : 220}ms ${ease}, ` +
+      `inset-inline-end ${isForward ? 220 : 420}ms ${ease}, `;
+    // Nothing to slide from, when it was not visible
+    const isNew = from === undefined || this._list.classList.contains("none");
+    style.transition = `${isNew ? "" : slide}background-color 350ms, opacity 250ms`;
+    style.insetInlineStart = `${(to / count) * 100}%`;
+    style.insetInlineEnd = `${((count - 1 - to) / count) * 100}%`;
+    this._show(isNew ? "auto" : "smooth");
+  }
+
+  /** With many options, they scroll. Keep the chosen one in view. */
+  _show(behavior) {
+    const button = this._buttons?.[this._shown];
+    const { scrollWidth, clientWidth } = this._scroll;
+    if (!button || scrollWidth <= clientWidth) return;
+    this._scroll.scrollTo({
+      left: button.offsetLeft - (clientWidth - button.offsetWidth) / 2,
+      behavior,
     });
   }
 }
@@ -1537,7 +1842,7 @@ class PartCard extends Base {
   }
 
   setConfig(config) {
-    for (const key of ["buttons", "items", "times"]) {
+    for (const key of ["buttons", "items", "times", "options"]) {
       if (config[key] && !Array.isArray(config[key])) {
         throw new Error(`The ${key} must be a list`);
       }
@@ -1605,6 +1910,29 @@ class ButtonBarCard extends PartCard {
     if (!this._card) return;
     const isForClimate = this._config.entities?.length;
     setAccent(this._card, isForClimate ? accentOf(this._hass, this._config) : ACTIVE_COLOR);
+  }
+}
+
+class SelectorCard extends PartCard {
+  static getStubConfig(hass) {
+    const climate = firstOf(hass, "climate");
+    const dropdown = firstOf(hass, "input_select") ?? (climate ? undefined : firstOf(hass, "select"));
+    return {
+      ...(dropdown
+        ? { entity: dropdown }
+        : climate
+          ? { entities: [climate], show_power: true }
+          : { options: ["One", "Two"].map((name) => ({ type: "action", name })) }),
+      background: true,
+    };
+  }
+
+  getCardSize() {
+    return 2;
+  }
+
+  _makePart(config) {
+    return new Selector(config);
   }
 }
 
@@ -1920,7 +2248,11 @@ const cleanButton = (button) => {
   }
   if (cleaned.color_when === standard) delete cleaned.color_when;
   if (!cleaned.color_entity) delete cleaned.color_state;
+  if (type === "option") {
+    for (const key of ["color_when", "color_entity", "color_state"]) delete cleaned[key];
+  }
   const keys = {
+    option: ["option"],
     toggle: ["targets", "power"],
     power: ["power"],
     set: SETTINGS,
@@ -1935,6 +2267,9 @@ const cleanButton = (button) => {
 };
 
 const describe = (hass, button) => {
+  if (button.type === "option") {
+    return button.option ? `Chooses ${button.option}` : "Nothing chosen yet";
+  }
   if (button.type === "set") {
     const values = Object.entries(settingsOf(button)).map(([key, value]) =>
       key === "temperature"
@@ -2010,7 +2345,10 @@ class CardEditor extends Base {
   }
 
   get _list() {
-    return this._config[this.definition.list.key] ?? [];
+    const { key, auto } = this.definition.list;
+    // What the card shows by itself can be changed too, and is only saved after that
+    const list = this._config[key];
+    return (list?.length ? list : auto?.(this._hass, this._config)) ?? list ?? [];
   }
 
   _changed(config) {
@@ -2045,7 +2383,7 @@ class CardEditor extends Base {
         const empty = config[name] == null || config[name] === "" || config[name].length === 0;
         if (empty && !required) delete config[name];
       }
-      this._changed(clean?.(config) ?? config);
+      this._changed(clean?.(config, this._config) ?? config);
     });
     root.append(make("style", "", EDITOR_STYLE), this._form);
     if (list) {
@@ -2422,6 +2760,167 @@ TimerCard.definition = {
   },
 };
 
+const SELECTOR_DEFAULTS = {
+  show_name: true,
+  show_power: false,
+  show_line: true,
+  color_power: true,
+  show_icons: true,
+  show_texts: true,
+};
+const CHOICE_TYPES = { option: "Choose an option of the dropdown", ...TYPES };
+const CHOICE_WHEN = { never: "After you tap it, on this device" };
+
+const choiceSchema = (hass, config, choice) => {
+  const { entity, entities } = config;
+  const colors = ["color", "text_color_colored", "text_color"].map((name) => ({
+    name,
+    selector: { ui_color: {} },
+  }));
+  const isOption = choice.type === "option";
+  const fields = buttonSchema(hass, { entities }, isOption ? { type: "action" } : choice);
+  const types = Object.entries(CHOICE_TYPES)
+    .filter(
+      ([type]) =>
+        type === choice.type ||
+        ["toggle", "action"].includes(type) ||
+        (type === "option" && entity) ||
+        (type === "set" && entities?.length)
+    )
+    .map(([value, label]) => ({ value, label }));
+  const known = hass.states[entity]?.attributes.options ?? [];
+  const options = [...new Set([...known, ...(choice.option ? [choice.option] : [])])];
+  return [
+    ...fields
+      .filter(({ name }) => !colors.some((color) => color.name === name))
+      .filter(({ name }) => !(isOption && ["tap_action", "color_when"].includes(name)))
+      .flatMap((field) => {
+        if (field.name === "type") {
+          return [
+            { ...field, selector: select(types) },
+            ...(isOption
+              ? [
+                  {
+                    name: "option",
+                    required: true,
+                    selector: select(options.map((value) => ({ value, label: value }))),
+                  },
+                ]
+              : []),
+          ];
+        }
+        if (field.name !== "color_when") return [field];
+        const whens = field.selector.select.options.map(({ value, label }) => ({
+          value,
+          label: CHOICE_WHEN[value] ?? label,
+        }));
+        return [{ ...field, selector: select(whens) }];
+      }),
+    ...colors,
+  ];
+};
+
+SelectorCard.definition = {
+  labels: {
+    entity: "Dropdown (optional)",
+    entities: "Air conditioners (optional)",
+    name: "Name",
+    color: "Color",
+    show_name: "Show the name",
+    show_power: "Show an on/off button",
+    power_targets: "What the on/off button turns on or off",
+    show_line: "Show a line",
+    color_power: "Color the on/off button",
+    show_icons: "Show icons",
+    show_texts: "Show texts",
+    ...BACKGROUND_LABEL,
+  },
+  help: {
+    entity: "Its options appear in the card by themselves.",
+    entities: "For options that change the mode, temperature and so on.",
+    name: "Optional. Without it, the name of the dropdown or air conditioner is used.",
+    color: "Optional, for all options without a color of their own. Without it, orange, or the color of the mode.",
+    power_targets: "With air conditioners, you can leave this empty to turn those on and off.",
+    show_line: "Between the on/off button and the options.",
+    color_power: "While it is on.",
+    ...BACKGROUND_HELP,
+  },
+  defaults: { ...SELECTOR_DEFAULTS, ...LOOK_DEFAULTS },
+  schema: (config) => {
+    const toggle = (name) => ({ name, selector: { boolean: {} } });
+    return [
+      { name: "entity", selector: { entity: { domain: ["input_select", "select"] } } },
+      { name: "entities", selector: { entity: { domain: "climate", multiple: true } } },
+      toggle("show_name"),
+      ...((config.show_name ?? true) ? [{ name: "name", selector: { text: {} } }] : []),
+      { name: "color", selector: { ui_color: {} } },
+      toggle("show_power"),
+      ...(config.show_power
+        ? [
+            {
+              name: "power_targets",
+              selector: { entity: { domain: TOGGLES, multiple: true } },
+            },
+            toggle("show_line"),
+            toggle("color_power"),
+          ]
+        : []),
+      toggle("show_icons"),
+      toggle("show_texts"),
+      ...lookFields(config),
+    ];
+  },
+  clean: (config, before = {}) => {
+    // Something has to stay on the options
+    if (config.show_icons === false && config.show_texts === false) {
+      config[before.show_icons === false ? "show_icons" : "show_texts"] = true;
+    }
+    for (const [name, standard] of Object.entries(SELECTOR_DEFAULTS)) {
+      if (config[name] === standard) delete config[name];
+    }
+    // The options of another dropdown are different
+    if (config.entity !== before.entity && config.options) {
+      config.options = config.options.filter(({ type }) => type !== "option");
+      if (!config.options.length) delete config.options;
+    }
+    // This also removes show_name when it is off, which means something else here
+    const { show_name } = config;
+    return { ...cleanSwitches(config), ...(show_name === false ? { show_name } : {}) };
+  },
+  list: {
+    key: "options",
+    title: "Options",
+    text: "The options of the dropdown or the modes of the air conditioners appear by themselves. You can change them, or add your own.",
+    add: "Add option",
+    auto: choicesOf,
+    create: ({ entity, entities }) => ({
+      type: entity ? "option" : entities?.length ? "set" : "action",
+    }),
+    labels: {
+      ...BUTTON_LABELS,
+      name: "Text",
+      option: "Option",
+      color_when: "When it is chosen",
+      text_color_colored: "Text color while it is chosen",
+      text_color: "Text color while it is not chosen",
+    },
+    help: {
+      ...BUTTON_HELP,
+      name: "Optional, if it is clear without it.",
+      hvac_mode: "Optional. An air conditioner that is off is turned on with this mode.",
+      color: "Optional. The color of the highlight.",
+      color_state: "Optional. Without it, it is chosen while the entity is on.",
+    },
+    schema: choiceSchema,
+    clean: cleanButton,
+    nameOf: (hass, choice) =>
+      choice.name || choice.option || choiceText(hass, undefined, choice) || "Option without text",
+    describe,
+    iconOf: (hass, choice) => choiceIcon(choice) || "mdi:gesture-tap-button",
+    dataOf: (choice) => BUTTON_LIST.dataOf(choice),
+  },
+};
+
 SeparatorCard.definition = {
   labels: {
     length: "Length",
@@ -2759,6 +3258,7 @@ if (globalThis.customElements && !customElements.get(CARD)) {
     ["custom-status-card", StatusCard, "Status Card", "The state of one or more entities, next to each other"],
     ["custom-button-bar-card", ButtonBarCard, "Button Bar Card", "A bar with your own buttons, for lights, switches, scripts, air conditioners and more"],
     ["custom-switch-card", SwitchCard, "Switch Card", "A wide switch, for example for an automation"],
+    ["custom-selector-card", SelectorCard, "Selector Card", "Choose one of several options, with a highlight that slides to it"],
     ["custom-timer-card", TimerCard, "Timer Card", "A timer with digits that flip, and your own quick times"],
     ["custom-climate-controls-card", ControlsCard, "Climate Controls Card", "The dial and modes of an air conditioner"],
     ["custom-separator-card", SeparatorCard, "Separator Card", "A line between other cards"],
@@ -2778,6 +3278,8 @@ export {
   VERSION,
   activeButtons,
   buttonSchema,
+  choicesOf,
+  chosenOf,
   cleanButton,
   clockOf,
   describe,

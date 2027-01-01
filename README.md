@@ -97,6 +97,21 @@ under **Settings > Devices & services > Helpers > Create helper > Timer**.
 - When the time is up, the digits are colored for a minute. For a sound or a notification, make
   an automation for the event `timer.finished`.
 
+## Selector Card
+
+Choose one of several options. The highlight slides to the one you tap.
+
+<img src="images/selector-card.png" alt="Two selectors. One has an on/off button, a line and the modes of an air conditioner as icons. The other has Home, Away and Night" width="410">
+
+- Choose a **dropdown** and its options appear by themselves, or **air conditioners** for their
+  modes. You can change these options, or add your own, which can do the same as the buttons of
+  the Button Bar Card.
+- Each option has its own text, icon and colors.
+- Optional: an **on/off button**, with or without a line next to it, and with or without color.
+  While it is off, the highlight is gray. Choosing an option turns it on again.
+- Home Assistant does not know whether an action, such as a script, is chosen. The card then
+  remembers what you tapped, until you refresh the page. Or choose an entity that tells it.
+
 ## Separate cards
 
 Use only the parts you want, in your own order, and also for other things than air
@@ -142,7 +157,7 @@ Resources**.
 
 In YAML, the types are `custom:climate-popup-card`, `custom:custom-status-card`,
 `custom:custom-button-bar-card`, `custom:custom-switch-card`, `custom:custom-timer-card`,
-`custom:custom-climate-controls-card` and `custom:custom-separator-card`.
+`custom:custom-selector-card`, `custom:custom-climate-controls-card` and `custom:custom-separator-card`.
 
 ## Development
 

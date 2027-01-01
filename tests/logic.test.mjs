@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   activeButtons,
   buttonSchema,
+  choicesOf,
+  chosenOf,
   cleanButton,
   clockOf,
   digitsOf,
@@ -263,4 +265,26 @@ test("changing the time by tapping a digit", () => {
   assert.equal(stepTime(5940, 60), undefined);
   assert.equal(stepTime(5940, 60, true), 6000);
   assert.equal(stepTime(7200, -60), 7140); // set somewhere else
+});
+
+test("what there is to choose, and what is chosen", () => {
+  const house = { entity_id: "input_select.house", state: "Away", attributes: { options: ["Home", "Away"] } };
+  const { hass } = setup(climate(A, "off"), climate(B, "off"), [], { [house.entity_id]: house });
+  const config = { entity: house.entity_id };
+  const choices = choicesOf(hass, config);
+  assert.deepEqual(choices, [
+    { type: "option", option: "Home" },
+    { type: "option", option: "Away" },
+  ]);
+  assert.equal(chosenOf(hass, config, choices), 1);
+  const modes = choicesOf(hass, { entities: [A, B] });
+  assert.ok(modes.length && modes.every(({ type, hvac_mode }) => type === "set" && hvac_mode !== "off"));
+  assert.equal(chosenOf(hass, { entities: [A, B] }, modes), -1);
+  const own = [{ type: "action", name: "Mine" }];
+  assert.equal(choicesOf(hass, { ...config, options: own }), own);
+  assert.deepEqual(cleanButton({ type: "option", option: "Home", color: "red", color_when: "never", power: "on" }), {
+    type: "option",
+    option: "Home",
+    color: "red",
+  });
 });
