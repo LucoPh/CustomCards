@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.13.0";
+const VERSION = "1.13.1";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -1392,6 +1392,10 @@ class Timer {
     if (timer?.state === "idle") {
       // After it ran, it goes back to its own time, whoever stopped it
       if (this._ran !== undefined) this._chosen = this._picked;
+      // Someone set the timer to another time, which matters more than what was tapped
+      const own = timer.attributes.duration;
+      if (this._own !== undefined && this._own !== own) this._chosen = undefined;
+      this._own = own;
     } else {
       this._picked = undefined;
     }
@@ -1980,6 +1984,7 @@ const EDITOR_STYLE = `
   .open small { font-size: 12px; line-height: 18px; color: var(--secondary-text-color); }
   .small { flex: none; width: 40px; height: 48px; padding: 0; }
   .item ha-form { display: block; padding: 8px 16px 16px; }
+  .version { margin: 24px 0 0; font-size: 12px; line-height: 16px; }
   .add { min-height: 48px; padding: 0 16px; color: var(--primary-color); font-weight: 500; }
 `;
 
@@ -2052,6 +2057,7 @@ class CardEditor extends Base {
       });
       root.append(make("h3", "", list.title), make("p", "", list.text), this._items, add);
     }
+    root.append(make("p", "version", `CustomCards ${VERSION}`));
     this._ready = true;
     this._update();
   }
