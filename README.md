@@ -34,6 +34,7 @@ tap_action:
   action: more-info
   popup:
     title: My AC # optional
+    gap: 16 # optional, the space between the cards in pixels
     cards:
       - type: custom:climate-popup-card
         entity: climate.living_room
@@ -87,12 +88,16 @@ conditioners.
 - **Switch Card**: a wide switch for an automation, light, fan and so on, with your own
   text, icon and color.
 - **Climate Controls Card**: the dial and modes of an air conditioner.
-- **Separator Card**: a line. You can choose its color.
+- **Separator Card**: a line. You can choose its length, thickness and color.
 
 They have no background, so that several of them together look like one card. You can turn
 on a background in the settings of each card, except for the line. To keep them together
 on a dashboard, put them in a *Vertical stack*, or choose them for an
 [Open pop-up](#open-pop-up).
+
+**Space between cards**: each of these cards, and the Climate Card, has *Extra space above*
+and *Extra space below*. A negative number moves cards closer together. A pop-up has one
+setting for the space between all its cards.
 
 ## Install
 

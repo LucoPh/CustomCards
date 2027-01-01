@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.6.0";
+const VERSION = "1.7.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -316,6 +316,12 @@ const loadControls = async () => {
   return document.createElement("more-info-climate");
 };
 
+/** More or less space around a card than the dashboard gives it. */
+const setSpace = (card, { space_above, space_below }) => {
+  card.style.marginTop = space_above ? `${Number(space_above)}px` : "";
+  card.style.marginBottom = space_below ? `${Number(space_below)}px` : "";
+};
+
 /** Run something, and show the message of Home Assistant if it fails. */
 const run = async (element, task) => {
   try {
@@ -506,6 +512,18 @@ class Switch {
   }
 }
 
+/* On touchscreens, Home Assistant puts the mode, fan and swing in one row that
+ * scrolls. Two columns fit everywhere. */
+const COLUMNS_STYLE = `
+  .controls .controls-scroll.multiline {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); box-sizing: border-box;
+    width: 100%; max-width: 300px; margin: 0 auto; padding: 2px 0; overflow: visible;
+  }
+  .controls .controls-scroll.multiline ::slotted(*) {
+    width: auto; min-width: 0; max-width: none;
+  }
+`;
+
 /** The controls Home Assistant itself has for an air conditioner. */
 class Controls {
   constructor(entity) {
@@ -535,12 +553,25 @@ class Controls {
     }
   }
 
+  /** Home Assistant can draw this part again, so look every time. */
+  async _arrange() {
+    await this._controls.updateComplete;
+    const container = this._controls.shadowRoot?.querySelector(
+      "ha-more-info-control-select-container"
+    );
+    if (!container || container.hasColumns) return;
+    container.hasColumns = true;
+    await container.updateComplete;
+    container.shadowRoot?.append(make("style", "", COLUMNS_STYLE));
+  }
+
   update(hass) {
     this._hass = hass;
     const state = hass.states[this._entity];
     if (this._controls) {
       this._controls.hass = hass;
       this._controls.stateObj = state;
+      this._arrange();
     }
     const problem = !this._entity
       ? "Choose an air conditioner in the settings of this card"
@@ -809,6 +840,7 @@ class ClimateCard extends Base {
     // What was drawn for the other way of showing it cannot be used
     if (this._card && this._isPopup !== isPopup(config)) this._card = undefined;
     if (this._card && !this._isPopup) this._content.setConfig(config);
+    setSpace(this, isPopup(config) ? {} : config);
     if (this._hass) this._update();
   }
 
@@ -898,7 +930,7 @@ const PART_CARD_STYLE = `${PART_STYLE}
     border-radius: 0;
   }
   ha-card:not(.plain) { padding: 16px; }
-  .separator { height: 1px; margin: 8px 0; background: var(--accent, var(--divider-color)); }
+  .separator { margin: 8px auto; border-radius: 99px; background: var(--accent, var(--divider-color)); }
 `;
 
 const firstOf = (hass, ...domains) =>
@@ -920,6 +952,7 @@ class PartCard extends Base {
     }
     this._config = config;
     this._card = undefined;
+    setSpace(this, config);
     this._update();
   }
 
@@ -1029,8 +1062,10 @@ class SeparatorCard extends PartCard {
     return {};
   }
 
-  _makePart({ color }) {
+  _makePart({ color, length, thickness }) {
     const element = make("div", "separator");
+    element.style.width = `${Number(length) || 100}%`;
+    element.style.height = `${Number(thickness) || 1}px`;
     if (color) setAccent(element, cssColor(color));
     return { element, update: () => {} };
   }
@@ -1038,6 +1073,13 @@ class SeparatorCard extends PartCard {
 
 /* ---------- The settings ---------- */
 
+const SPACE_LABELS = {
+  space_above: "Extra space above",
+  space_below: "Extra space below",
+};
+const SPACE_HELP = {
+  space_above: "Optional. A negative number, such as -8, moves the cards closer together.",
+};
 const LABELS = {
   entity: "Air conditioner in this card",
   name: "Name",
@@ -1049,6 +1091,7 @@ const LABELS = {
   power: "Power sensor",
   auto_off: "Automation for turning off automatically",
   auto_off_text: "Text below that switch",
+  ...SPACE_LABELS,
 };
 const HELP = {
   name: "Optional. Without it, the name of the air conditioner is used.",
@@ -1057,6 +1100,7 @@ const HELP = {
   power: "Shown as: Power draw now.",
   auto_off: "The card gets a switch that turns this automation on and off.",
   auto_off_text: "Optional. Without it, the name of the automation is shown.",
+  ...SPACE_HELP,
 };
 const BUTTON_LABELS = {
   name: "Text on the button",
@@ -1130,6 +1174,7 @@ const mainSchema = (config) => [
     selector: { entity: { domain: ["automation", "input_boolean", "switch"] } },
   },
   { name: "auto_off_text", selector: { text: {} } },
+  ...(isPopup(config) ? [] : SPACE),
 ];
 
 /** The fields for everything at least one of the air conditioners can do. */
@@ -1483,19 +1528,31 @@ const CLIMATE_EDITOR = {
     // These are the defaults
     if (config.show_name) delete config.show_name;
     if (!isPopup(config)) delete config.display;
+    for (const { name } of SPACE) if (!config[name]) delete config[name];
     return config;
   },
   list: BUTTON_LIST,
 };
 
+const pixels = (min, max, mode) => ({
+  number: { min, max, step: 1, mode, unit_of_measurement: "px" },
+});
+const SPACE = [
+  { name: "space_above", selector: pixels(-32, 200, "box") },
+  { name: "space_below", selector: pixels(-32, 200, "box") },
+];
+
 const BACKGROUND = { name: "background", selector: { boolean: {} } };
-const BACKGROUND_LABEL = { background: "Show a background" };
+const BACKGROUND_LABEL = { background: "Show a background", ...SPACE_LABELS };
 const BACKGROUND_HELP = {
   background: "Without it, several of these cards together look like one card.",
+  ...SPACE_HELP,
 };
 /** Without a background is the default. */
 const cleanSwitches = (config) => {
-  for (const key of ["background", "show_name"]) if (!config[key]) delete config[key];
+  for (const key of ["background", "show_name", "space_above", "space_below"]) {
+    if (!config[key]) delete config[key];
+  }
   return config;
 };
 const removeEmpty = (item) =>
@@ -1504,7 +1561,7 @@ const removeEmpty = (item) =>
 StatusCard.definition = {
   labels: BACKGROUND_LABEL,
   help: BACKGROUND_HELP,
-  schema: () => [BACKGROUND],
+  schema: () => [BACKGROUND, ...SPACE],
   clean: cleanSwitches,
   list: {
     key: "items",
@@ -1545,6 +1602,7 @@ ButtonBarCard.definition = {
   schema: () => [
     { name: "entities", selector: { entity: { domain: "climate", multiple: true } } },
     BACKGROUND,
+    ...SPACE,
   ],
   clean: cleanSwitches,
   list: { ...BUTTON_LIST, text: "They work for all air conditioners you chose above." },
@@ -1582,6 +1640,7 @@ SwitchCard.definition = {
     { name: "text_off", selector: { text: {} } },
     { name: "color", selector: { ui_color: {} } },
     BACKGROUND,
+    ...SPACE,
   ],
   clean: cleanSwitches,
 };
@@ -1599,14 +1658,40 @@ ControlsCard.definition = {
     { name: "show_name", selector: { boolean: {} } },
     ...(show_name ? [{ name: "name", selector: { text: {} } }] : []),
     BACKGROUND,
+    ...SPACE,
   ],
   clean: cleanSwitches,
 };
 
 SeparatorCard.definition = {
-  labels: { color: "Color" },
-  help: { color: "Optional. Without it, the color of lines in your theme." },
-  schema: () => [{ name: "color", selector: { ui_color: {} } }],
+  labels: {
+    length: "Length",
+    thickness: "Thickness",
+    color: "Color",
+    ...SPACE_LABELS,
+  },
+  help: {
+    length: "Of the width of the card.",
+    color: "Optional. Without it, the color of lines in your theme.",
+    ...SPACE_HELP,
+  },
+  defaults: { length: 100, thickness: 1 },
+  schema: () => [
+    {
+      name: "length",
+      selector: {
+        number: { min: 5, max: 100, step: 5, mode: "slider", unit_of_measurement: "%" },
+      },
+    },
+    { name: "thickness", selector: pixels(1, 20, "slider") },
+    { name: "color", selector: { ui_color: {} } },
+    ...SPACE,
+  ],
+  clean: (config) => {
+    if (config.length === 100) delete config.length;
+    if (config.thickness === 1) delete config.thickness;
+    return cleanSwitches(config);
+  },
 };
 
 /* ---------- A pop-up with cards of your choice ---------- */
@@ -1618,10 +1703,10 @@ class PopupContent extends Base {
     this.attachShadow({ mode: "open" });
   }
 
-  async setCards(cards) {
+  async setCards(cards, gap) {
     // A single card fills the pop-up. More cards keep their own borders
     const style = `
-      :host { display: block; }
+      :host { display: block; --vertical-stack-card-gap: ${Number(gap ?? 8)}px; }
       ${
         cards.length === 1
           ? `:host {
@@ -1650,14 +1735,14 @@ class PopupContent extends Base {
 }
 
 /** The normal pop-up of Home Assistant has the name of the entity as its title too. */
-const openPopup = (hass, { title, cards }, entity) =>
+const openPopup = (hass, { title, cards, gap }, entity) =>
   showPopup(
     getApp(),
     hass,
     title || hass.states[entity]?.attributes.friendly_name,
     () => {
       const content = make(`${POPUP}-content`);
-      content.setCards(cards ?? []);
+      content.setCards(cards ?? [], gap);
       return content;
     }
   );
@@ -1831,13 +1916,20 @@ class PopupEditor extends Base {
     await loadForm();
 
     this._form = make("ha-form");
-    this._form.schema = [{ name: "title", selector: { text: {} } }];
-    this._form.computeLabel = () => "Title of the pop-up";
-    this._form.computeHelper = () => "Optional. Without it, the name of the entity is used.";
+    this._form.schema = [
+      { name: "title", selector: { text: {} } },
+      { name: "gap", selector: pixels(0, 64, "slider") },
+    ];
+    this._form.computeLabel = ({ name }) =>
+      ({ title: "Title of the pop-up", gap: "Space between the cards" })[name];
+    this._form.computeHelper = ({ name }) =>
+      ({ title: "Optional. Without it, the name of the entity is used." })[name];
     this._form.addEventListener("value-changed", (ev) => {
-      const { title } = ev.detail.value;
-      const { title: _, ...popup } = this._popup;
-      this._changed(title ? { title, ...popup } : popup);
+      const { title, gap } = ev.detail.value;
+      const popup = { ...this._popup, title, gap };
+      if (!title) delete popup.title;
+      if (gap == null || gap === 8) delete popup.gap; // this is the default
+      this._changed(popup);
     });
     this._cards.lovelace = this._lovelace;
     this._cards.addEventListener("config-changed", (ev) => {
@@ -1881,7 +1973,7 @@ class PopupEditor extends Base {
       return;
     }
     this._form.hass = this._cards.hass = this._hass;
-    this._form.data = { title: this._popup.title };
+    this._form.data = { title: this._popup.title, gap: this._popup.gap ?? 8 };
     const cards = this._popup.cards ?? [];
     const shown = JSON.stringify(cards);
     if (this._shown !== shown) {
