@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.12.2";
+const VERSION = "1.13.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -1452,7 +1452,7 @@ class Timer {
         "aria-label",
         isActive ? "Pause" : state === "paused" ? "Continue" : "Start"
       );
-      this._play.classList.toggle("active", isActive);
+      this._play.classList.toggle("active", isActive && (config.color_button ?? true));
       colorButton(this._play, config.color || TIMER_COLOR);
       this._play.disabled = !isKnown || (state === "idle" && !this._total);
       this._cancel.disabled = !isKnown || (state === "idle" && !isUp);
@@ -2346,6 +2346,7 @@ const TIMER_DEFAULTS = {
   show_hours: false,
   show_labels: true,
   show_buttons: true,
+  color_button: true,
   start_right_away: false,
 };
 TimerCard.definition = {
@@ -2357,6 +2358,7 @@ TimerCard.definition = {
     show_hours: "Show hours",
     show_labels: "Show the words below the digits",
     show_buttons: "Show the buttons",
+    color_button: "Color the play/pause button",
     start_right_away: "Start right away",
     ...BACKGROUND_LABEL,
   },
@@ -2368,6 +2370,7 @@ TimerCard.definition = {
     show_hours: "Without them, 1.5 hours is shown as 90 minutes.",
     show_labels: "Hours, minutes and seconds.",
     show_buttons: "Without them, the card only shows the time, and you cannot change it.",
+    color_button: "While the timer is running.",
     start_right_away: "When you tap a quick time. Otherwise, you press play after it.",
     ...BACKGROUND_HELP,
   },

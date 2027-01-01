@@ -93,6 +93,7 @@ under **Settings > Devices & services > Helpers > Create helper > Timer**.
   bottom half for less.
 - It starts with the duration of the timer in Home Assistant, and goes back to it after it ran.
 - You can hide the text on top, the words below the digits and the bar, and show hours.
+- You can choose the color, and whether the play/pause button is colored while it runs.
 - When the time is up, the digits are colored for a minute. For a sound or a notification, make
   an automation for the event `timer.finished`.
 
