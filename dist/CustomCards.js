@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.12.1";
+const VERSION = "1.12.2";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -1163,7 +1163,9 @@ const FLIP_TIME = 220; // for each half, in ms
 
 const TIMER_STYLE = `
   .timer {
-    --tile: var(--ha-card-background, var(--card-background-color, #fff));
+    /* Cards can be see-through, but the halves in front must hide the ones behind */
+    --behind: var(--primary-background-color, #fff);
+    --tile: var(--card-background-color, #fff);
     display: flex; flex-direction: column; align-items: center; gap: 20px;
     color: var(--primary-text-color); text-align: center;
   }
@@ -1183,7 +1185,9 @@ const TIMER_STYLE = `
   }
   .digit > span {
     position: absolute; left: 0; right: 0; height: calc(50% - 1px); overflow: hidden;
-    backface-visibility: hidden;
+    backface-visibility: hidden; background-color: var(--behind);
+    background-image: linear-gradient(var(--shade), var(--shade)),
+      linear-gradient(var(--tile), var(--tile));
   }
   .digit i {
     display: block; height: calc(var(--w) * 1.46); line-height: calc(var(--w) * 1.46);
@@ -1191,11 +1195,11 @@ const TIMER_STYLE = `
   }
   .digit .top {
     top: 0; border-radius: 14px 14px 3px 3px;
-    background: color-mix(in srgb, var(--primary-text-color) 11%, var(--tile));
+    --shade: color-mix(in srgb, var(--primary-text-color) 11%, transparent);
   }
   .digit .low {
     bottom: 0; border-radius: 3px 3px 14px 14px;
-    background: color-mix(in srgb, var(--primary-text-color) 7%, var(--tile));
+    --shade: color-mix(in srgb, var(--primary-text-color) 7%, transparent);
   }
   .digit .low i { margin-top: calc(var(--w) * -0.73 - 1px); }
   .digit .top.flap { transform-origin: 50% 100%; transform: rotateX(-90deg); }
@@ -1250,15 +1254,23 @@ class Digit {
     setText(this._low.firstChild, old);
     setText(this._topFlap.firstChild, old);
     setText(this._lowFlap.firstChild, value);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    this._topFlap.animate(
+    this._flips?.forEach((flip) => flip.cancel());
+    // Once it has flipped, there is nothing left of the old one
+    const clean = () => setText(this._low.firstChild, this._value);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      clean();
+      return;
+    }
+    const top = this._topFlap.animate(
       [{ transform: "rotateX(0)" }, { transform: "rotateX(-90deg)" }],
       { duration: FLIP_TIME, easing: "ease-in" }
     );
-    this._lowFlap.animate(
+    const low = this._lowFlap.animate(
       [{ transform: "rotateX(90deg)" }, { transform: "rotateX(0)" }],
       { duration: FLIP_TIME, delay: FLIP_TIME, easing: "ease-out", fill: "backwards" }
     );
+    low.onfinish = clean;
+    this._flips = [top, low];
   }
 }
 
