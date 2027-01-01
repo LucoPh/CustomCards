@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.7.0";
+const VERSION = "1.7.1";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -317,9 +317,11 @@ const loadControls = async () => {
 };
 
 /** More or less space around a card than the dashboard gives it. */
-const setSpace = (card, { space_above, space_below }) => {
+const setSpace = (card, { space_above, space_below, space_inside }) => {
   card.style.marginTop = space_above ? `${Number(space_above)}px` : "";
   card.style.marginBottom = space_below ? `${Number(space_below)}px` : "";
+  if (space_inside == null) card.style.removeProperty("--space-inside");
+  else card.style.setProperty("--space-inside", `${Number(space_inside)}px`);
 };
 
 /** Run something, and show the message of Home Assistant if it fails. */
@@ -787,7 +789,7 @@ const isPopup = (config) => config.display === "popup";
 const CARD_STYLE = `
   :host { display: block; height: 100%; }
   ha-card { height: 100%; box-sizing: border-box; overflow: hidden; }
-  ha-card.full { padding: 20px 16px; }
+  ha-card.full { padding: var(--space-inside, 20px) 16px; }
   button {
     display: flex; align-items: center; gap: 10px; box-sizing: border-box;
     width: 100%; height: 100%; min-height: 56px; padding: 10px; border: 0;
@@ -929,7 +931,7 @@ const PART_CARD_STYLE = `${PART_STYLE}
     background: none; border: none; box-shadow: none; backdrop-filter: none;
     border-radius: 0;
   }
-  ha-card:not(.plain) { padding: 16px; }
+  ha-card:not(.plain) { padding: var(--space-inside, 16px) 16px; }
   .separator { margin: 8px auto; border-radius: 99px; background: var(--accent, var(--divider-color)); }
 `;
 
@@ -1076,9 +1078,11 @@ class SeparatorCard extends PartCard {
 const SPACE_LABELS = {
   space_above: "Extra space above",
   space_below: "Extra space below",
+  space_inside: "Space inside the card",
 };
 const SPACE_HELP = {
   space_above: "Optional. A negative number, such as -8, moves the cards closer together.",
+  space_inside: "Between the edge of the background and what is in it, at the top and bottom.",
 };
 const LABELS = {
   entity: "Air conditioner in this card",
@@ -1174,7 +1178,7 @@ const mainSchema = (config) => [
     selector: { entity: { domain: ["automation", "input_boolean", "switch"] } },
   },
   { name: "auto_off_text", selector: { text: {} } },
-  ...(isPopup(config) ? [] : SPACE),
+  ...(isPopup(config) ? [] : [INSIDE, ...SPACE]),
 ];
 
 /** The fields for everything at least one of the air conditioners can do. */
@@ -1523,11 +1527,12 @@ const CLIMATE_EDITOR = {
   labels: LABELS,
   help: HELP,
   schema: mainSchema,
-  defaults: { show_name: true, display: "card" },
+  defaults: { show_name: true, display: "card", space_inside: 20 },
   clean: (config) => {
     // These are the defaults
     if (config.show_name) delete config.show_name;
     if (!isPopup(config)) delete config.display;
+    if (isPopup(config) || config.space_inside === 20) delete config.space_inside;
     for (const { name } of SPACE) if (!config[name]) delete config[name];
     return config;
   },
@@ -1542,16 +1547,24 @@ const SPACE = [
   { name: "space_below", selector: pixels(-32, 200, "box") },
 ];
 
+const INSIDE = { name: "space_inside", selector: pixels(0, 40, "slider") };
+
 const BACKGROUND = { name: "background", selector: { boolean: {} } };
 const BACKGROUND_LABEL = { background: "Show a background", ...SPACE_LABELS };
 const BACKGROUND_HELP = {
   background: "Without it, several of these cards together look like one card.",
   ...SPACE_HELP,
 };
+/** The fields at the end of every card. Only a background has an inside. */
+const lookFields = ({ background }) => [BACKGROUND, ...(background ? [INSIDE] : []), ...SPACE];
+const LOOK_DEFAULTS = { space_inside: 16 };
 /** Without a background is the default. */
 const cleanSwitches = (config) => {
   for (const key of ["background", "show_name", "space_above", "space_below"]) {
     if (!config[key]) delete config[key];
+  }
+  if (!config.background || config.space_inside === LOOK_DEFAULTS.space_inside) {
+    delete config.space_inside;
   }
   return config;
 };
@@ -1561,7 +1574,8 @@ const removeEmpty = (item) =>
 StatusCard.definition = {
   labels: BACKGROUND_LABEL,
   help: BACKGROUND_HELP,
-  schema: () => [BACKGROUND, ...SPACE],
+  defaults: LOOK_DEFAULTS,
+  schema: lookFields,
   clean: cleanSwitches,
   list: {
     key: "items",
@@ -1599,10 +1613,10 @@ ButtonBarCard.definition = {
     entities: "Optional. For buttons that turn them on or off, or change their settings.",
     ...BACKGROUND_HELP,
   },
-  schema: () => [
+  defaults: LOOK_DEFAULTS,
+  schema: (config) => [
     { name: "entities", selector: { entity: { domain: "climate", multiple: true } } },
-    BACKGROUND,
-    ...SPACE,
+    ...lookFields(config),
   ],
   clean: cleanSwitches,
   list: { ...BUTTON_LIST, text: "They work for all air conditioners you chose above." },
@@ -1624,7 +1638,8 @@ SwitchCard.definition = {
     text_off: "Optional. Without it, the state is shown.",
     ...BACKGROUND_HELP,
   },
-  schema: () => [
+  defaults: LOOK_DEFAULTS,
+  schema: (config) => [
     {
       name: "entity",
       required: true,
@@ -1639,8 +1654,7 @@ SwitchCard.definition = {
     { name: "text_on", selector: { text: {} } },
     { name: "text_off", selector: { text: {} } },
     { name: "color", selector: { ui_color: {} } },
-    BACKGROUND,
-    ...SPACE,
+    ...lookFields(config),
   ],
   clean: cleanSwitches,
 };
@@ -1653,12 +1667,12 @@ ControlsCard.definition = {
     ...BACKGROUND_LABEL,
   },
   help: { name: HELP.name, ...BACKGROUND_HELP },
-  schema: ({ show_name }) => [
+  defaults: LOOK_DEFAULTS,
+  schema: (config) => [
     { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
     { name: "show_name", selector: { boolean: {} } },
-    ...(show_name ? [{ name: "name", selector: { text: {} } }] : []),
-    BACKGROUND,
-    ...SPACE,
+    ...(config.show_name ? [{ name: "name", selector: { text: {} } }] : []),
+    ...lookFields(config),
   ],
   clean: cleanSwitches,
 };

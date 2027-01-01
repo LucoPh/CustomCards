@@ -96,8 +96,10 @@ on a dashboard, put them in a *Vertical stack*, or choose them for an
 [Open pop-up](#open-pop-up).
 
 **Space between cards**: each of these cards, and the Climate Card, has *Extra space above*
-and *Extra space below*. A negative number moves cards closer together. A pop-up has one
-setting for the space between all its cards.
+and *Extra space below*. A negative number moves cards closer together. A card with a
+background also has *Space inside the card*: lower that first if there is too much empty space,
+because a negative number can slide one background over the other. A pop-up has one setting
+for the space between all its cards.
 
 ## Install
 
