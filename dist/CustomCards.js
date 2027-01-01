@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.12.0";
+const VERSION = "1.12.1";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -1343,11 +1343,11 @@ class Timer {
     return this._call("start", time ? { duration: clockOf(time) } : {});
   }
 
-  /** The time it starts with: the chosen one, or otherwise the one of the timer. */
+  /** The time it starts with: the chosen one, or otherwise the one of the timer, also if
+   *  that is 0. */
   get _total() {
     const own = secondsOf(this._state?.attributes.duration);
-    if (this._state?.state !== "idle") return own;
-    return this._chosen ?? (own || this._times[0]?.time || 0);
+    return this._state?.state === "idle" ? (this._chosen ?? own) : own;
   }
 
   _toggle() {
@@ -1358,19 +1358,17 @@ class Timer {
   }
 
   async _stop() {
-    if (this._state.state !== "idle") {
-      this._chosen = this._total;
-      await this._call("cancel");
-    }
+    if (this._state.state !== "idle") await this._call("cancel");
+    this._chosen = undefined;
     this._upUntil = 0;
     this._draw();
   }
 
   async _choose(time) {
     const { state } = this._state;
-    this._chosen = time;
     if (state === "active" || this._config.start_right_away) return this._start(time);
     if (state === "paused") await this._call("cancel");
+    this._picked = this._chosen = time;
     this._upUntil = 0;
     this._draw();
   }
@@ -1379,10 +1377,20 @@ class Timer {
     this._hass = hass;
     const timer = this._state;
     const end = Date.parse(timer?.attributes.finishes_at);
+    if (timer?.state === "idle") {
+      // After it ran, it goes back to its own time, whoever stopped it
+      if (this._ran !== undefined) this._chosen = this._picked;
+    } else {
+      this._picked = undefined;
+    }
     // Home Assistant does not tell that the time is up, only that it is not running
     if (timer?.state === "idle" && this._end && Date.now() >= this._end - 1500) {
       this._upUntil = this._end + UP_TIME;
+      // For as long as it shows that the time is up, play starts the same time again
+      this._chosen = this._ran;
     }
+    this._ran =
+      timer && timer.state !== "idle" ? secondsOf(timer.attributes.duration) : undefined;
     if (timer?.state !== "idle") this._upUntil = 0;
     this._end = timer?.state === "active" ? end : undefined;
     this._draw();
@@ -1396,6 +1404,10 @@ class Timer {
     const now = Date.now();
     const isKnown = ["idle", "active", "paused"].includes(state);
     const isUp = state === "idle" && now < this._upUntil;
+    if (this._upUntil && !isUp) {
+      this._upUntil = 0;
+      this._chosen = undefined;
+    }
     const ms = state === "active" ? Math.max(0, this._end - now) : 0;
     const left = {
       active: () => Math.ceil(ms / 1000),

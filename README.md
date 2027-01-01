@@ -91,6 +91,7 @@ under **Settings > Devices & services > Helpers > Create helper > Timer**.
   turn on *Start right away*.
 - Or tap the digits while the timer is not running: the top half of a digit for more, and the
   bottom half for less.
+- It starts with the duration of the timer in Home Assistant, and goes back to it after it ran.
 - You can hide the text on top, the words below the digits and the bar, and show hours.
 - When the time is up, the digits are colored for a minute. For a sound or a notification, make
   an automation for the event `timer.finished`.
