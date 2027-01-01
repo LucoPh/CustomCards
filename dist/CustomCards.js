@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.8.0";
+const VERSION = "1.9.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -675,10 +675,15 @@ class ClimateContent extends Base {
 
 /* ---------- The pop-up ---------- */
 
+/* Like Home Assistant: on a small screen, a pop-up is a sheet from the bottom that can be
+ * swiped down. Everywhere, the top stays in the same place, however much is in it. */
+const SHEET = "(max-width: 870px), (max-height: 500px)";
+const SHEET_TIME = 300; // ms
+
 const DIALOG_STYLE = `
   dialog {
     box-sizing: border-box; width: min(580px, 100vw - 32px); max-width: none;
-    max-height: calc(100dvh - 72px); padding: 0; border: 0; overflow: hidden;
+    margin: 40px auto auto; max-height: calc(100dvh - 80px); padding: 0; border: 0; overflow: hidden;
     border-radius: var(--ha-dialog-border-radius, 28px);
     background: var(--ha-dialog-surface-background,
       var(--mdc-theme-surface, var(--card-background-color, #fff)));
@@ -704,11 +709,26 @@ const DIALOG_STYLE = `
     overflow-y: auto; overscroll-behavior: contain;
     padding: 12px 24px max(24px, env(safe-area-inset-bottom));
   }
-  @media (max-width: 599px) {
+  .handle { display: none; }
+  @keyframes slide { from { transform: translateY(100%); } }
+  @media ${SHEET} {
     dialog {
-      width: 100vw; margin: auto 0 0; max-height: calc(100dvh - 48px);
-      border-end-start-radius: 0; border-end-end-radius: 0;
+      --top: max(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)), 48px);
+      width: 100vw; height: calc(100dvh - var(--top)); max-height: none;
+      margin: var(--top) 0 0; border-end-start-radius: 0; border-end-end-radius: 0;
     }
+    dialog[open] { animation: slide ${SHEET_TIME}ms ease-out; }
+    dialog.moving, dialog.moving::backdrop {
+      transition: transform ${SHEET_TIME}ms ease-out, opacity ${SHEET_TIME}ms ease-out;
+    }
+    dialog.closing { transform: translateY(100%) !important; }
+    dialog.closing::backdrop { opacity: 0; }
+    .handle {
+      display: block; position: absolute; top: 6px; left: 50%; width: 40px; height: 4px;
+      margin-left: -20px; border-radius: 2px; background: var(--divider-color);
+      pointer-events: none;
+    }
+    .scroll { flex: 1; }
   }
   @media (prefers-reduced-motion: reduce) { dialog[open] { animation: none; } }
 `;
@@ -721,6 +741,90 @@ const showPopup = (node, hass, title, create) =>
     dialogParams: { hass, title, create },
   });
 
+/** Parts that do something themselves when you drag them. */
+const DRAGGABLE = new Set([
+  "ha-control-slider",
+  "ha-slider",
+  "ha-control-switch",
+  "ha-control-circular-slider",
+  "ha-state-control-cover",
+  "ha-hs-color-picker",
+  "ha-map",
+  "ha-chart-base",
+  "input",
+]);
+
+/** Is this touch for something in the pop-up, and not for the pop-up itself? */
+const isForContent = (path, dialog) =>
+  path
+    .slice(0, path.indexOf(dialog))
+    .some((node) => node.scrollTop > 0 || DRAGGABLE.has(node.localName));
+
+/** Close a pop-up by swiping it down. */
+const addSwipe = (dialog, close) => {
+  let start; // where and when the finger came down
+  let last;
+  let isDragging;
+
+  const stop = () => {
+    document.removeEventListener("touchmove", move);
+    document.removeEventListener("touchend", end);
+    document.removeEventListener("touchcancel", cancel);
+  };
+  const back = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    dialog.classList.add("moving");
+    dialog.style.transform = "";
+    setTimeout(() => dialog.classList.remove("moving"), SHEET_TIME);
+  };
+  const cancel = () => {
+    stop();
+    back();
+  };
+  const pointOf = ({ touches: [{ clientX: x, clientY: y }], timeStamp: time }) => ({ x, y, time });
+  const move = (ev) => {
+    if (ev.touches.length > 1) return cancel();
+    last = pointOf(ev);
+    const down = last.y - start.y;
+    if (!isDragging) {
+      // The first movement decides: scrolling up or sideways is for the content
+      if (down <= Math.abs(last.x - start.x)) return stop();
+      isDragging = true;
+    }
+    if (ev.cancelable) ev.preventDefault();
+    dialog.style.transform = `translateY(${Math.max(0, down)}px)`;
+  };
+  const end = (ev) => {
+    stop();
+    if (!isDragging) return;
+    const down = last.y - start.y;
+    const isMoving = ev.timeStamp - last.time < 100;
+    const speed = isMoving ? down / Math.max(1, last.time - start.time) : 0; // px per ms
+    if (speed > 0.5 || down > dialog.offsetHeight / 2) {
+      isDragging = false;
+      close();
+    } else back();
+  };
+
+  dialog.addEventListener(
+    "touchstart",
+    (ev) => {
+      if (ev.touches.length > 1) return cancel();
+      if (!matchMedia(SHEET).matches || isForContent(ev.composedPath(), dialog)) return;
+      // Not also for a pop-up that this one is in
+      ev.stopPropagation();
+      start = last = pointOf(ev);
+      isDragging = false;
+      document.addEventListener("touchmove", move, { passive: false });
+      document.addEventListener("touchend", end);
+      document.addEventListener("touchcancel", cancel);
+    },
+    { passive: true }
+  );
+  dialog.addEventListener("close", stop);
+};
+
 class PopupDialog extends Base {
   /** Called by Home Assistant, which also gives us `hass` from then on. */
   async showDialog(params) {
@@ -730,6 +834,7 @@ class PopupDialog extends Base {
     // A card in a pop-up can open another one, which then takes its place
     const isOpen = this._dialog?.open;
     if (!isOpen) this._build();
+    else this._stay();
     this._fill(params);
     if (!isOpen) this._dialog.showModal();
     this._dialog.focus();
@@ -737,8 +842,30 @@ class PopupDialog extends Base {
 
   /** Also called by Home Assistant, for the back button. */
   closeDialog() {
-    if (this._dialog?.open) this._dialog.close();
+    if (this._dialog?.open) this._close();
     return true;
+  }
+
+  _close() {
+    const dialog = this._dialog;
+    if (
+      !matchMedia(SHEET).matches ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      dialog.close();
+      return;
+    }
+    // Let it slide down first
+    dialog.classList.add("moving", "closing");
+    clearTimeout(this._closing);
+    this._closing = setTimeout(() => dialog.close(), SHEET_TIME);
+  }
+
+  /** It was closing, but is needed again. */
+  _stay() {
+    clearTimeout(this._closing);
+    this._dialog.classList.remove("moving", "closing");
+    this._dialog.style.transform = "";
   }
 
   set hass(hass) {
@@ -758,24 +885,26 @@ class PopupDialog extends Base {
     dialog.addEventListener("close", (ev) => {
       // Not from something inside the pop-up
       if (ev.target !== dialog) return;
+      clearTimeout(this._closing);
       this._content = undefined;
       dialog.remove();
       fire(this, "dialog-closed", { dialog: this.localName });
     });
     dialog.addEventListener("click", (ev) => {
       // Only the area around the pop-up is the dialog element itself
-      if (ev.target === dialog) dialog.close();
+      if (ev.target === dialog) this._close();
     });
+    addSwipe(dialog, () => this._close());
     const header = make("header");
     const close = make("button", "close");
     close.setAttribute("aria-label", "Close");
     close.append(makeIcon("mdi:close"));
-    close.addEventListener("click", () => dialog.close());
+    close.addEventListener("click", () => this._close());
     this._title = make("h2");
     this._title.id = "title";
     header.append(close, this._title);
     this._scroll = make("div", "scroll");
-    dialog.append(header, this._scroll);
+    dialog.append(make("div", "handle"), header, this._scroll);
     root.replaceChildren(make("style", "", DIALOG_STYLE), dialog);
   }
 

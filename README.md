@@ -40,6 +40,9 @@ tap_action:
         entity: climate.living_room
 ```
 
+The pop-up opens in the same place as the ones of Home Assistant. On a phone, swipe it down to
+close it.
+
 ## Climate Card
 
 Your own shared buttons for several air conditioners, and below the line the normal
