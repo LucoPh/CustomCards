@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.11.0";
+const VERSION = "1.12.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -1149,6 +1149,14 @@ const digitsOf = (time, withHours) => {
   ];
 };
 
+/** Change a time by tapping a digit. Undefined if that is not possible. */
+const stepTime = (time, step, withHours) => {
+  const next = time + step;
+  // Two digits for the largest number. Less is always possible
+  const most = withHours ? 99 * 3600 + 3599 : 99 * 60 + 59;
+  return next < 0 || (step > 0 && next > most) ? undefined : next;
+};
+
 const TIMER_COLOR = "var(--state-climate-heat-color, #ff8100)";
 const UP_TIME = 60000; // how long it shows that the time is up, in ms
 const FLIP_TIME = 220; // for each half, in ms
@@ -1192,6 +1200,16 @@ const TIMER_STYLE = `
   .digit .low i { margin-top: calc(var(--w) * -0.73 - 1px); }
   .digit .top.flap { transform-origin: 50% 100%; transform: rotateX(-90deg); }
   .digit .low.flap { transform-origin: 50% 0; }
+  .step {
+    display: none; position: absolute; z-index: 1; left: 0; right: 0; height: 50%;
+    width: 100%; padding: 0; touch-action: manipulation; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .step.more { top: 0; border-radius: 14px 14px 3px 3px; }
+  .step.less { bottom: 0; border-radius: 3px 3px 14px 14px; }
+  .can-set .step { display: block; }
+  @media (hover: hover) { .step:hover { background: rgba(139, 145, 151, 0.15); } }
+  .step:active { background: rgba(139, 145, 151, 0.3); }
   .up .digit { color: var(--accent); }
   .timer .bar { align-self: stretch; overflow: hidden; }
   .timer .bar .round { flex: none; width: 48px; padding: 0; }
@@ -1216,6 +1234,7 @@ class Digit {
     [this._top, this._low, this._topFlap, this._lowFlap] = ["top", "low", "top flap", "low flap"].map(
       (name) => {
         const half = make("span", name);
+        half.setAttribute("aria-hidden", "true");
         half.append(make("i", "", value));
         this.element.append(half);
         return half;
@@ -1259,7 +1278,7 @@ class Timer {
       element.append(title);
     }
     const digits = make("div", "digits");
-    digits.setAttribute("role", "timer");
+    digits.setAttribute("role", "group");
     this._groups = make("div", "groups");
     digits.append(this._groups);
     element.append(digits);
@@ -1292,6 +1311,25 @@ class Timer {
     return bar;
   }
 
+  /** Tapping the top half of a digit makes it one more, and the bottom half one less. */
+  _makeSteps(seconds, name) {
+    const amount = seconds / { hours: 3600, minutes: 60, seconds: 1 }[name];
+    return [["more", seconds], ["less", -seconds]].map(([word, step]) => {
+      const button = make("button", `step ${word}`);
+      button.setAttribute("aria-label", `${amount} ${name} ${word}`);
+      button.addEventListener("click", () => {
+        if (this._state?.state !== "idle") return;
+        const shown = Date.now() < this._upUntil ? 0 : this._total;
+        const next = stepTime(shown, step, this._config.show_hours);
+        if (next === undefined) return;
+        this._chosen = next;
+        this._upUntil = 0;
+        this._draw();
+      });
+      return button;
+    });
+  }
+
   get _state() {
     return this._hass.states[this._config.entity];
   }
@@ -1309,7 +1347,7 @@ class Timer {
   get _total() {
     const own = secondsOf(this._state?.attributes.duration);
     if (this._state?.state !== "idle") return own;
-    return this._chosen || own || this._times[0]?.time || 0;
+    return this._chosen ?? (own || this._times[0]?.time || 0);
   }
 
   _toggle() {
@@ -1366,6 +1404,7 @@ class Timer {
     }[state]?.() ?? 0;
 
     this.element.classList.toggle("up", isUp);
+    this.element.classList.toggle("can-set", state === "idle" && (config.show_buttons ?? true));
     this._drawDigits(left);
     if (this._name) {
       setText(this._name, config.name || timer?.attributes.friendly_name || config.entity || "Timer");
@@ -1421,8 +1460,13 @@ class Timer {
         ...groups.map(([name], index) => {
           const group = make("div", "group");
           const row = make("div");
-          row.setAttribute("aria-hidden", "true");
-          row.append(...this._digits[index].map(({ element }) => element));
+          row.append(
+            ...this._digits[index].map(({ element }, i, { length }) => {
+              const unit = { hours: 3600, minutes: 60, seconds: 1 }[name];
+              element.append(...this._makeSteps(unit * 10 ** (length - 1 - i), name));
+              return element;
+            })
+          );
           group.append(row);
           if (this._config.show_labels ?? true) group.append(make("p", "", name));
           return group;
@@ -2299,7 +2343,7 @@ TimerCard.definition = {
     show_title: "The name, and when it is ready.",
     show_hours: "Without them, 1.5 hours is shown as 90 minutes.",
     show_labels: "Hours, minutes and seconds.",
-    show_buttons: "Without them, the card only shows the time.",
+    show_buttons: "Without them, the card only shows the time, and you cannot change it.",
     start_right_away: "When you tap a quick time. Otherwise, you press play after it.",
     ...BACKGROUND_HELP,
   },
@@ -2709,5 +2753,6 @@ export {
   press,
   secondsOf,
   shortTime,
+  stepTime,
   textOn,
 };

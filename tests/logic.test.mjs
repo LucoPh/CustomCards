@@ -10,6 +10,7 @@ import {
   press,
   secondsOf,
   shortTime,
+  stepTime,
   textOn,
 } from "../dist/CustomCards.js";
 
@@ -252,4 +253,14 @@ test("times of a timer", () => {
   );
   assert.deepEqual(digitsOf(5405, true), [["hours", "01"], ["minutes", "30"], ["seconds", "05"]]);
   assert.deepEqual(digitsOf(7200), [["minutes", "120"], ["seconds", "00"]]);
+});
+
+test("changing the time by tapping a digit", () => {
+  assert.equal(stepTime(300, 600), 900);
+  assert.equal(stepTime(540, 60), 600);
+  assert.equal(stepTime(300, -1), 299);
+  assert.equal(stepTime(300, -600), undefined);
+  assert.equal(stepTime(5940, 60), undefined);
+  assert.equal(stepTime(5940, 60, true), 6000);
+  assert.equal(stepTime(7200, -60), 7140); // set somewhere else
 });
