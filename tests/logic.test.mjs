@@ -189,3 +189,19 @@ test("the settings for coloring stay clean", () => {
   assert.equal(textOn("rgb(20, 20, 120)"), "#ffffff");
   assert.equal(textOn("rgb(255, 193, 7)"), "#1c1200");
 });
+
+test("without air conditioners, a button bar only offers actions", () => {
+  const { hass } = setup(climate(A, "heat"), climate(B, "heat"), []);
+  const options = (config, button) =>
+    Object.fromEntries(
+      buttonSchema(hass, config, button)
+        .filter(({ name }) => ["type", "color_when"].includes(name))
+        .map(({ name, selector }) => [name, selector.select.options.map(({ value }) => value)])
+    );
+  assert.deepEqual(options({}, { type: "action" }), {
+    type: ["action"],
+    color_when: ["entity", "never"],
+  });
+  assert.equal(options({ entities: [A] }, { type: "action" }).type.length, 3);
+  assert.deepEqual([...activeButtons(hass, { buttons: [{ type: "power", color_when: "all_off" }] })], []);
+});

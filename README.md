@@ -6,6 +6,7 @@ My own dashboard cards. Needs Home Assistant 2025.8 or newer.
   opens a pop-up with cards of your choice.
 - [Climate Card](#climate-card): an air conditioner, with your own buttons for several of
   them together.
+- [Separate cards](#separate-cards): the parts of the Climate Card, as cards of their own.
 
 ## Open pop-up
 
@@ -71,6 +72,28 @@ optional:
 For another air conditioner, duplicate the card and change **Air conditioner in this
 card**.
 
+## Separate cards
+
+Use only the parts you want, in your own order, and also for other things than air
+conditioners.
+
+<img src="images/separate-cards.png" alt="Five cards below each other that look like one: energy and power, a bar with buttons, a switch, a line, and the controls of an air conditioner" width="360">
+
+- **Status Card**: the state of one or more entities, next to each other. It can also show
+  an attribute, such as the current temperature of an air conditioner. Tap one for
+  more-info, or choose another action.
+- **Button Bar Card**: the same buttons as in the Climate Card. Without air conditioners,
+  the buttons run actions.
+- **Switch Card**: a wide switch for an automation, light, fan and so on, with your own
+  text, icon and color.
+- **Climate Controls Card**: the dial and modes of an air conditioner.
+- **Separator Card**: a line. You can choose its color.
+
+They have no background, so that several of them together look like one card. You can turn
+on a background in the settings of each card, except for the line. To keep them together
+on a dashboard, put them in a *Vertical stack*, or choose them for an
+[Open pop-up](#open-pop-up).
+
 ## Install
 
 With [HACS](https://hacs.xyz):
@@ -85,7 +108,9 @@ Without HACS: copy `dist/CustomCards.js` to `/config/www/`, and add
 `/local/CustomCards.js` as a **JavaScript module** under **Settings > Dashboards >
 Resources**.
 
-In YAML, the type of the card is `custom:climate-popup-card`.
+In YAML, the types are `custom:climate-popup-card`, `custom:custom-status-card`,
+`custom:custom-button-bar-card`, `custom:custom-switch-card`,
+`custom:custom-climate-controls-card` and `custom:custom-separator-card`.
 
 ## Development
 
