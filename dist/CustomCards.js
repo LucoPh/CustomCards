@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.7.1";
+const VERSION = "1.8.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -269,11 +269,11 @@ const PART_STYLE = `
   .bar button {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
     flex: 1 0 auto; height: 48px; min-width: 48px; padding: 0 16px; border-radius: 24px;
-    font-size: 14px; font-weight: 500; white-space: nowrap;
+    font-size: 14px; font-weight: 500; white-space: nowrap; color: var(--button-text, inherit);
     transition: background-color 180ms ease-in-out;
   }
   .bar button.small { flex: none; width: 56px; padding: 0; }
-  .bar button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent, #1c1200); }
+  .bar button[aria-pressed="true"] { background: var(--accent); color: var(--button-text-colored, var(--on-accent, #1c1200)); }
   .line { flex: none; width: 1px; height: 40px; background: var(--divider-color); }
   .auto {
     display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 16px;
@@ -417,6 +417,12 @@ class ButtonBar {
       }
       run(element, () => press(this._hass, this._config, button));
     });
+    for (const [variable, color] of [
+      ["--button-text", button.text_color],
+      ["--button-text-colored", button.text_color_colored],
+    ]) {
+      if (color) element.style.setProperty(variable, cssColor(color));
+    }
     element.dataset.index = index;
     return element;
   }
@@ -1119,6 +1125,8 @@ const BUTTON_LABELS = {
   swing_horizontal_mode: "Horizontal swing mode",
   tap_action: "Action",
   color: "Color",
+  text_color_colored: "Text color while the button is colored",
+  text_color: "Text color while the button is not colored",
   color_when: "When the button is colored",
   color_entity: "Entity",
   color_state: "State",
@@ -1127,6 +1135,8 @@ const BUTTON_HELP = {
   name: "Not needed if you choose an icon.",
   hvac_mode: "Fill this in if the button should also turn them on.",
   color: "Optional. Without it, the color of the mode, such as orange for heating.",
+  text_color_colored: "Optional, also for the icon. Without it, black or white, whichever is easier to read.",
+  text_color: "Optional, also for the icon. Without it, the text color of your theme.",
   color_state: "Optional. Without it, the button is colored while the entity is on.",
 };
 const TYPES = {
@@ -1247,7 +1257,13 @@ const buttonSchema = (hass, config, button) => {
     ...(when === "entity" && entity
       ? [{ name: "color_state", selector: { state: { entity_id: entity } } }]
       : []),
-    ...(when === "never" ? [] : [{ name: "color", selector: { ui_color: {} } }]),
+    ...(when === "never"
+      ? []
+      : [
+          { name: "color", selector: { ui_color: {} } },
+          { name: "text_color_colored", selector: { ui_color: {} } },
+        ]),
+    { name: "text_color", selector: { ui_color: {} } },
   ];
 };
 
@@ -1271,6 +1287,7 @@ const cleanButton = (button) => {
   }[type];
   return Object.fromEntries(
     ["type", "name", "icon", ...keys, "color_when", "color_entity", "color_state", "color"]
+      .concat("text_color_colored", "text_color")
       .filter((key) => cleaned[key] != null && cleaned[key] !== "")
       .map((key) => [key, cleaned[key]])
   );

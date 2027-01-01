@@ -174,6 +174,9 @@ test("when a button is colored can be chosen", () => {
 });
 
 test("the settings for coloring stay clean", () => {
+  const text = { text_color_colored: "white", text_color: "red" };
+  assert.deepEqual(cleanButton({ type: "power", ...text }), { type: "power", ...text });
+  assert.deepEqual(cleanButton({ type: "power", text_color: "" }), { type: "power" });
   const entity = { color_entity: "switch.a", color_state: "off" };
   assert.deepEqual(cleanButton({ type: "power", color_when: "never" }), { type: "power" });
   assert.deepEqual(cleanButton({ type: "set", color_when: "match", ...entity, color: "red" }), {

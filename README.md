@@ -69,6 +69,8 @@ optional:
   For each button you choose its **color**, and **when it is colored**: when all have the
   settings of the button, when at least one is on, when all are on, when all are off, when
   an entity has a certain state, or never.
+  You can also choose the color of its text and icon, both for while it is colored and for
+  while it is not.
 
 For another air conditioner, duplicate the card and change **Air conditioner in this
 card**.
