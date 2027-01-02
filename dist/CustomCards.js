@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.15.0";
+const VERSION = "1.15.1";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -581,17 +581,12 @@ const powerOf = ({ show_power, power_button, power_targets, color_power, entitie
 };
 const isSwitch = ({ type = "power" }) => type === "power" || type === "toggle";
 
-/** If it is known to be off. The state of an action is only known with an entity. */
+/** If everything it turns on and off is off. Of another button this is not known: it can just
+ *  as well be colored while everything is off. */
 const isPowerOff = (hass, shared, power) => {
-  if (isSwitch(power)) {
-    const group = targetsOf(hass, shared, power);
-    return group.length > 0 && !group.some(isOn);
-  }
-  return (
-    whenOf(power) === "entity" &&
-    !isOffline(hass.states[power.color_entity]) &&
-    !hasState(hass, power)
-  );
+  if (!isSwitch(power)) return false;
+  const group = targetsOf(hass, shared, power);
+  return group.length > 0 && !group.some(isOn);
 };
 
 const SELECTOR_STYLE = `
@@ -710,7 +705,7 @@ class Selector {
   /** Choosing something also turns it on. A mode already does that by itself. */
   async _turnOn(choice) {
     const power = this._powerButton;
-    if (!this._isOff || !isSwitch(power) || this._config.turn_on === false) return;
+    if (!this._isOff || this._config.turn_on === false) return;
     if (choice.type === "set" && choice.hvac_mode) return;
     await press(this._hass, this._shared, { ...power, power: "on" });
   }
@@ -3363,6 +3358,7 @@ export {
   describe,
   digitsOf,
   popupOf,
+  isPowerOff,
   powerOf,
   press,
   secondsOf,

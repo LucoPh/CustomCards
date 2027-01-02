@@ -9,6 +9,7 @@ import {
   clockOf,
   digitsOf,
   popupOf,
+  isPowerOff,
   powerOf,
   press,
   secondsOf,
@@ -305,4 +306,14 @@ test("the on/off button of a selector", () => {
   });
   const own = { type: "set", hvac_mode: "heat" };
   assert.equal(powerOf({ ...on, power_button: own }), own);
+});
+
+test("an on/off button with an action can be colored while everything is off", () => {
+  const entity_id = "input_select.ac_settings";
+  const { hass } = setup(climate(A, "off"), climate(B, "off"), [], {
+    [entity_id]: { entity_id, state: "Both 16C", attributes: {} },
+  });
+  const power = { type: "action", color_when: "entity", color_entity: entity_id, color_state: "Both Off" };
+  assert.equal(isPowerOff(hass, {}, power), false);
+  assert.equal(isPowerOff(hass, { entities: [A, B] }, { type: "power" }), true);
 });
