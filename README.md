@@ -107,8 +107,9 @@ Choose one of several options. The highlight slides to the one you tap.
   modes. You can change these options, or add your own, which can do the same as the buttons of
   the Button Bar Card.
 - Each option has its own text, icon and colors.
-- Optional: an **on/off button**, with or without a line next to it, and with or without color.
-  While it is off, the highlight is gray. Choosing an option turns it on again.
+- Optional: an **on/off button**, with or without a line next to it. It has the same settings as
+  a button of the Button Bar Card. While it is off, the highlight is gray. Choosing an option
+  turns it on again, unless you turn that off.
 - Home Assistant does not know whether an action, such as a script, is chosen. The card then
   remembers what you tapped, until you refresh the page. Or choose an entity that tells it.
 

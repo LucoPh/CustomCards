@@ -11,7 +11,7 @@
  * Open pop-up: an extra choice in the menu for interactions of cards, such as "Tap
  * behavior". It opens a pop-up with cards of your choice.
  */
-const VERSION = "1.14.0";
+const VERSION = "1.15.0";
 const CARD = "climate-popup-card";
 const POPUP = "custom-cards-popup";
 const DIALOG = "custom-cards-dialog";
@@ -566,9 +566,33 @@ const chosenOf = (hass, { entity, entities }, choices) => {
   return first;
 };
 
-/** What the on/off button does: for its own lights and so on, or the air conditioners. */
-const powerOf = ({ power_targets }) =>
-  power_targets?.length ? { type: "toggle", targets: power_targets } : { type: "power" };
+/** The on/off button, which has the same settings as a button in the bar. Without them, it is
+ *  for the air conditioners. Version 1.14.0 only had what to turn on, and if it has a color. */
+const powerOf = ({ show_power, power_button, power_targets, color_power, entities }) => {
+  if (!show_power) return undefined;
+  if (power_button) return power_button;
+  return {
+    ...(power_targets?.length || !entities?.length
+      ? { type: "toggle", targets: power_targets ?? [] }
+      : { type: "power" }),
+    icon: "mdi:power",
+    color_when: color_power === false ? "never" : "any_on",
+  };
+};
+const isSwitch = ({ type = "power" }) => type === "power" || type === "toggle";
+
+/** If it is known to be off. The state of an action is only known with an entity. */
+const isPowerOff = (hass, shared, power) => {
+  if (isSwitch(power)) {
+    const group = targetsOf(hass, shared, power);
+    return group.length > 0 && !group.some(isOn);
+  }
+  return (
+    whenOf(power) === "entity" &&
+    !isOffline(hass.states[power.color_entity]) &&
+    !hasState(hass, power)
+  );
+};
 
 const SELECTOR_STYLE = `
   .selector { color: var(--primary-text-color); }
@@ -578,9 +602,8 @@ const SELECTOR_STYLE = `
   }
   .selector .name:empty { display: none; }
   .selector .bar { overflow: hidden; }
-  .selector .power.colored { background: var(--accent); color: var(--on-accent, #1c1200); }
+  .selector .power { flex: none; }
   .selector .power { transition: background-color 300ms, color 250ms; }
-  .selector .power[aria-pressed="true"]:not(.colored) { background: transparent; color: inherit; }
   .scroll { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; border-radius: 24px; }
   .scroll::-webkit-scrollbar { display: none; }
   .choices {
@@ -613,11 +636,14 @@ class Selector {
     this._bar.setAttribute("role", "group");
     this._name = make("div", "name");
     this.element.append(make("style", "", SELECTOR_STYLE), this._name, this._bar);
-    if (config.show_power) {
-      this._power = make("button", "small power");
-      this._power.append(makeIcon("mdi:power"));
+    const power = (this._powerButton = powerOf(config));
+    if (power) {
+      this._power = make("button", power.name ? "power" : "small power");
+      if (power.icon || !power.name) this._power.append(makeIcon(power.icon || "mdi:power"));
+      if (power.name) this._power.append(make("span", "", power.name));
+      setTextColors(this._power, power);
       this._power.addEventListener("click", () =>
-        run(this._power, () => press(this._hass, this._shared, powerOf(config)))
+        run(this._power, () => this._do(this._power, power))
       );
       this._bar.append(this._power);
       if (config.show_line ?? true) this._bar.append(make("div", "line"));
@@ -666,6 +692,7 @@ class Selector {
     };
     run(element, async () => {
       try {
+        await this._turnOn(choice);
         await this._do(element, choice);
       } catch (err) {
         this._tapped = -1;
@@ -680,13 +707,16 @@ class Selector {
     });
   }
 
+  /** Choosing something also turns it on. A mode already does that by itself. */
+  async _turnOn(choice) {
+    const power = this._powerButton;
+    if (!this._isOff || !isSwitch(power) || this._config.turn_on === false) return;
+    if (choice.type === "set" && choice.hvac_mode) return;
+    await press(this._hass, this._shared, { ...power, power: "on" });
+  }
+
   async _do(element, choice) {
     const hass = this._hass;
-    const isSet = choice.type === "set";
-    // Choosing something also turns it on. A mode already does that by itself
-    if (this._isOff && !(isSet && choice.hvac_mode)) {
-      await press(hass, this._shared, { ...powerOf(this._config), power: "on" });
-    }
     if (choice.type === "option") {
       const { entity } = this._config;
       await hass.callService(entity.split(".")[0], "select_option", {
@@ -695,7 +725,10 @@ class Selector {
       });
     } else if (choice.type === "action") {
       fire(element, "hass-action", {
-        config: { entity: this._config.entity, tap_action: choice.tap_action },
+        config: {
+          entity: this._config.entity ?? this._config.entities?.[0],
+          tap_action: choice.tap_action,
+        },
         action: "tap",
       });
     } else {
@@ -722,8 +755,8 @@ class Selector {
     const hass = this._hass;
     const config = this._config;
     const { entity, entities } = config;
-    const power = targetsOf(hass, this._shared, powerOf(config));
-    const isOff = (this._isOff = Boolean(this._power && power.length && !power.some(isOn)));
+    const power = this._powerButton;
+    const isOff = (this._isOff = Boolean(power && isPowerOff(hass, this._shared, power)));
 
     const actual = chosenOf(hass, config, this._choices);
     if (this._pending === actual && !this._isBusy) this._pending = undefined;
@@ -760,12 +793,18 @@ class Selector {
     });
 
     if (this._power) {
-      this._power.disabled = !power.length;
-      const isPowered = power.length > 0 && !isOff;
-      setAttribute(this._power, "aria-pressed", String(isPowered));
-      setAttribute(this._power, "aria-label", isOff ? "Turn on" : "Turn off");
-      colorButton(this._power, color);
-      this._power.classList.toggle("colored", isPowered && (config.color_power ?? true));
+      this._power.disabled =
+        power.type !== "action" && !targetsOf(hass, this._shared, power).length;
+      const isActive = activeButtons(hass, { entities, buttons: [power] }).has(0);
+      setAttribute(this._power, "aria-pressed", String(isActive));
+      if (!power.name) {
+        setAttribute(
+          this._power,
+          "aria-label",
+          !isSwitch(power) ? "On/off" : isOff ? "Turn on" : "Turn off"
+        );
+      }
+      colorButton(this._power, power.color || color);
     }
     const name =
       config.name ||
@@ -2318,6 +2357,7 @@ const EDITOR_STYLE = `
   .open b { font-size: 14px; line-height: 20px; font-weight: 500; }
   .open small { font-size: 12px; line-height: 18px; color: var(--secondary-text-color); }
   .small { flex: none; width: 40px; height: 48px; padding: 0; }
+  [hidden] { display: none; }
   .item ha-form { display: block; padding: 8px 16px 16px; }
   .version { margin: 24px 0 0; font-size: 12px; line-height: 16px; }
   .add { min-height: 48px; padding: 0 16px; color: var(--primary-color); font-weight: 500; }
@@ -2386,6 +2426,18 @@ class CardEditor extends Base {
       this._changed(clean?.(config, this._config) ?? config);
     });
     root.append(make("style", "", EDITOR_STYLE), this._form);
+    const { part } = this.definition;
+    if (part) {
+      this._part = make("div");
+      this._partForm = this._makeForm(part.labels, part.help, (value) =>
+        this._changed(part.save(this._config, value))
+      );
+      setSchema(this._partForm, []); // until it is shown
+      const item = make("div", "item");
+      item.append(this._partForm);
+      this._part.append(make("h3", "", part.title), make("p", "", part.text), item);
+      root.append(this._part);
+    }
     if (list) {
       this._items = make("div");
       const add = make("button", "add", list.add);
@@ -2469,6 +2521,14 @@ class CardEditor extends Base {
     const { schema, defaults, list } = this.definition;
     setSchema(this._form, schema(this._config));
     this._form.data = { ...defaults, ...this._config };
+    const { part } = this.definition;
+    const own = part?.get(this._config);
+    if (part) this._part.hidden = !own;
+    if (own) {
+      this._partForm.hass = hass;
+      setSchema(this._partForm, part.schema(hass, this._config, own));
+      this._partForm.data = part.dataOf(own);
+    }
     if (!list) return;
 
     // Only draw the list again if it is a different list, so that typing in a
@@ -2764,7 +2824,7 @@ const SELECTOR_DEFAULTS = {
   show_name: true,
   show_power: false,
   show_line: true,
-  color_power: true,
+  turn_on: true,
   show_icons: true,
   show_texts: true,
 };
@@ -2820,6 +2880,17 @@ const choiceSchema = (hass, config, choice) => {
   ];
 };
 
+/** Save what version 1.14.0 had for the on/off button the new way. */
+const withPowerButton = (config) => {
+  if (config.power_targets || "color_power" in config) {
+    const button = powerOf({ ...config, show_power: true });
+    config.power_button = cleanButton(button);
+  }
+  delete config.power_targets;
+  delete config.color_power;
+  return config;
+};
+
 SelectorCard.definition = {
   labels: {
     entity: "Dropdown (optional)",
@@ -2828,9 +2899,8 @@ SelectorCard.definition = {
     color: "Color",
     show_name: "Show the name",
     show_power: "Show an on/off button",
-    power_targets: "What the on/off button turns on or off",
     show_line: "Show a line",
-    color_power: "Color the on/off button",
+    turn_on: "Turn on when you choose an option",
     show_icons: "Show icons",
     show_texts: "Show texts",
     ...BACKGROUND_LABEL,
@@ -2840,9 +2910,9 @@ SelectorCard.definition = {
     entities: "For options that change the mode, temperature and so on.",
     name: "Optional. Without it, the name of the dropdown or air conditioner is used.",
     color: "Optional, for all options without a color of their own. Without it, orange, or the color of the mode.",
-    power_targets: "With air conditioners, you can leave this empty to turn those on and off.",
+    show_power: "Its settings are below, just above the options.",
     show_line: "Between the on/off button and the options.",
-    color_power: "While it is on.",
+    turn_on: "Only if the on/off button turns something on and off.",
     ...BACKGROUND_HELP,
   },
   defaults: { ...SELECTOR_DEFAULTS, ...LOOK_DEFAULTS },
@@ -2857,12 +2927,8 @@ SelectorCard.definition = {
       toggle("show_power"),
       ...(config.show_power
         ? [
-            {
-              name: "power_targets",
-              selector: { entity: { domain: TOGGLES, multiple: true } },
-            },
             toggle("show_line"),
-            toggle("color_power"),
+            ...(isSwitch(powerOf(config)) ? [toggle("turn_on")] : []),
           ]
         : []),
       toggle("show_icons"),
@@ -2878,6 +2944,7 @@ SelectorCard.definition = {
     for (const [name, standard] of Object.entries(SELECTOR_DEFAULTS)) {
       if (config[name] === standard) delete config[name];
     }
+    withPowerButton(config);
     // The options of another dropdown are different
     if (config.entity !== before.entity && config.options) {
       config.options = config.options.filter(({ type }) => type !== "option");
@@ -2886,6 +2953,17 @@ SelectorCard.definition = {
     // This also removes show_name when it is off, which means something else here
     const { show_name } = config;
     return { ...cleanSwitches(config), ...(show_name === false ? { show_name } : {}) };
+  },
+  part: {
+    title: "On/off button",
+    text: "The same settings as a button in the Button Bar Card.",
+    labels: BUTTON_LABELS,
+    help: BUTTON_HELP,
+    get: powerOf,
+    schema: (hass, { entities }, button) => buttonSchema(hass, { entities }, button),
+    dataOf: (button) => BUTTON_LIST.dataOf(button),
+    save: (config, button) =>
+      withPowerButton({ ...config, power_button: cleanButton(button) }),
   },
   list: {
     key: "options",
@@ -3285,6 +3363,7 @@ export {
   describe,
   digitsOf,
   popupOf,
+  powerOf,
   press,
   secondsOf,
   shortTime,

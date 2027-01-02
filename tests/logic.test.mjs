@@ -9,6 +9,7 @@ import {
   clockOf,
   digitsOf,
   popupOf,
+  powerOf,
   press,
   secondsOf,
   shortTime,
@@ -287,4 +288,21 @@ test("what there is to choose, and what is chosen", () => {
     option: "Home",
     color: "red",
   });
+});
+
+test("the on/off button of a selector", () => {
+  assert.equal(powerOf({ entities: [A] }), undefined);
+  const on = { show_power: true };
+  const base = { icon: "mdi:power", color_when: "any_on" };
+  assert.deepEqual(powerOf({ ...on, entities: [A] }), { type: "power", ...base });
+  assert.deepEqual(powerOf(on), { type: "toggle", targets: [], ...base });
+  // From version 1.14.0
+  assert.deepEqual(powerOf({ ...on, entities: [A], power_targets: ["light.a"], color_power: false }), {
+    type: "toggle",
+    targets: ["light.a"],
+    icon: "mdi:power",
+    color_when: "never",
+  });
+  const own = { type: "set", hvac_mode: "heat" };
+  assert.equal(powerOf({ ...on, power_button: own }), own);
 });
